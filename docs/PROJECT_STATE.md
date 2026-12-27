@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 011 — file-upload ingestion source implemented + verified live; **not committed**).
+**Last updated:** 2026-12-27 (Task 012 — URL ingestion source with SSRF protection implemented + verified live; **not committed**).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -21,7 +21,13 @@ service and a grounded-generation RAG service exposed at `POST /chat/ask` (local
 answers restricted to retrieved context, citations built from the retrieved chunks). **Task 011** added
 the first real ingestion *source*: `POST /documents/upload` (multipart) accepts a text-like file, enforces
 a fail-closed size + MIME policy and decodes it (`app/services/uploads.py`) before feeding the existing
-`IngestionService`. GitHub/URL fetchers and background jobs have **not** started yet.
+`IngestionService`. **Task 012** added the second ingestion *source*: `POST /documents/url` fetches a single
+documentation URL behind an **SSRF guard** (scheme allowlist, no embedded credentials, DNS resolve-all +
+per-IP validation, disabled auto-redirects with per-hop revalidation, cloud-metadata/private/loopback/
+link-local/multicast rejection), **pins the connection to the validated IP** (closing the DNS-rebinding
+TOCTOU; the hostname is kept as `Host`/SNI) and extracts readable text (`app/services/url_fetch.py`) before
+feeding the same `IngestionService`. A **GitHub repository fetcher** and background jobs have **not** started
+yet.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -55,6 +61,8 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Chat API (`POST /chat/ask`): validated request/response, 422/503 handling | Implemented, **Verified live** via real HTTP (Task 010) |
 | Backend | Upload validation (`app/services/uploads.py`): bounded chunked read (`read_bounded`, oversize → 413 without full buffering) + fail-closed MIME policy, UTF-8 decode | Implemented, Tested (unit) |
 | Backend | Upload API (`POST /documents/upload`): multipart ingest with 413/415/422 rejection | Implemented, **Verified live** via real HTTP (Task 011) |
+| Backend | SSRF guard + URL fetch/extraction (`app/services/url_fetch.py`): scheme/credential/host checks, DNS resolve-all + per-IP validation, bounded redirects, streaming size cap, HTML→text (stdlib) | Implemented, Tested (unit, mocked net + DNS) |
+| Backend | URL API (`POST /documents/url`): fetch → extract → ingest with 400/413/415/422/502 rejection | Implemented, **Verified live** via real HTTP (Task 012) |
 | Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
@@ -93,9 +101,10 @@ AgentForge/
 │       │       ├── chunking.py     # chunk_text() (pure: size + overlap)
 │       │       ├── ingestion.py    # IngestionService (chunk → embed → store + rollback)
 │       │       ├── uploads.py      # extract_text() (fail-closed upload policy + decode)
+│       │       ├── url_fetch.py    # SSRF guard + fetch_text() (resolve-validate, bounded redirects, HTML→text)
 │       │       ├── retrieval.py    # RetrievalService (embed question → filtered top-k chunks)
 │       │       └── rag.py          # RagService (retrieve → prompt → grounded answer + citations)
-│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, documents, retrieval, rag, chat (unit + live)
+│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, url_fetch, documents, retrieval, rag, chat (unit + live)
 │       ├── pyproject.toml
 │       └── .env.example
 ├── infra/
@@ -129,6 +138,9 @@ generation reuses the existing `generate_response`, and the prompt/citation logi
 Task 011 added **one** dependency, **`python-multipart`** (FastAPI/Starlette cannot parse
 `multipart/form-data` uploads without it) — explicitly approved by the owner and recorded in
 `docs/DECISIONS.md`; the upload *validation* itself is plain Python (`app/services/uploads.py`).
+Task 012 added **no dependency**: the SSRF guard uses the standard library (`ipaddress`, `socket`,
+`asyncio`, `urllib.parse`) and HTML→text uses the standard library `html.parser.HTMLParser`
+(`app/services/url_fetch.py`); the fetch reuses the existing shared `httpx` client.
 
 ## 5. Model installation status
 
@@ -157,6 +169,38 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live run — Task 012, 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+186 passed in 61.27s
+```
+
+- **186 passed, 0 skipped.** All live tests ran: the 3 live Ollama tests (`test_ollama.py`), the live
+  Qdrant round-trip (`test_qdrant_live.py`), the live document-ingestion round-trip
+  (`test_ingestion_live.py`), the live RAG round-trip (`test_rag_live.py`) and the live upload
+  round-trip (`test_upload_live.py`).
+- The 75 new Task 012 tests (focused run `75 passed in 1.09s`): `test_url_fetch.py` 62 (unit — SSRF guard,
+  fetch/extraction, and the connection-pinning regression, network **and** DNS mocked) and
+  `test_documents_url_api.py` 13 (API — ingest + rejections asserting no ingestion occurred, incl. a
+  rebinding regression). No live public website is contacted by any test. The count rose from 70 to 75
+  when the **DNS-rebinding connection-pinning fix** was added in the security review (see §8 and the
+  Task 012 report §3a).
+- `ruff check app tests` → **All checks passed!** Frontend `npm run lint` / `npx tsc --noEmit` unchanged
+  by this task (backend-only change).
+
+Live manual verification (Task 012, via the running API on `127.0.0.1:8010` — port 8000 was occupied by
+an unrelated local container): `POST /documents/url`
+`{"url": "https://example.com", "document_id": "url-manual-1"}` → **201**
+`{"document_id": "url-manual-1", "chunks": 1, "point_ids": ["5921078f-…"]}`; `POST /vector/search`
+("example domain") → top hit `score=0.69249487`, payload `source_url=https://example.com
+document_id=url-manual-1 chunk_index=0 chunk_count=1`. SSRF rejection probes all returned **400**:
+`http://127.0.0.1/`, `http://169.254.169.254/latest/meta-data/` (cloud metadata), `ftp://example.com/x`
+(scheme), `http://user:pass@example.com/` (embedded credentials). `DELETE /documents/url-manual-1` →
+`{"deleted": 1}`; searching again → 0 hits. After cleanup `agentforge_chunks` held **0** points
+(`points_count=0`, status green, 768-dim Cosine). Server stopped.
 
 ### Live run — Task 011, 2026-12-27 (all services up)
 
@@ -294,9 +338,26 @@ Qdrant round-trip.
 
 ## 8. Known limitations (honest)
 
-- **No external fetchers** — there are no GitHub/URL fetchers and no ARQ/Redis job queue. A user can now
-  **upload a text-like file** (`POST /documents/upload`, Task 011), and text can also be submitted directly
-  to `POST /documents/ingest` (or `/vector/points`). Chunking and file upload now exist (Tasks 009/011).
+- **No GitHub fetcher** — a GitHub repository fetcher and an ARQ/Redis job queue do not exist. Ingestion
+  *sources* that **do** exist: `POST /documents/url` (single documentation URL, Task 012),
+  `POST /documents/upload` (text-like file, Task 011) and `POST /documents/ingest` (raw text, Task 009);
+  text can also be submitted directly to `/vector/points`.
+- **URL ingestion is a single page, synchronously fetched** — `POST /documents/url` fetches exactly one
+  URL per request (no crawl/sitemap/recursion) and embeds the extracted text chunk-by-chunk in the request
+  (no batching/progress/retry). A rejected or oversized fetch writes nothing to Qdrant. Only text-like
+  content types are accepted (`FETCH_ALLOWED_MIME` default `text/plain,text/markdown,text/html,
+  application/xhtml+xml`); PDFs, images, JS-rendered pages and other binaries are rejected (**415**) — no
+  browser/JS execution, no PDF parsing.
+- **URL ingestion SSRF posture** — content is fetched over plain HTTP(S) via a **dedicated, non-keep-alive
+  fetch client** with `follow_redirects=False` and every hop re-validated; DNS is resolved and **all**
+  addresses must be public. The connection is **pinned to the validated IP** (the request URL uses the
+  validated address as its host, so the transport performs no second DNS lookup — closing the classic
+  TOCTOU/resolver-rebinding window), while the original hostname is preserved as the **`Host`** header and
+  TLS **SNI** so certificate verification is unchanged. It does not proxy egress and does not enforce a
+  per-host allowlist. The response size cap (`FETCH_MAX_BYTES`, default 2 000 000) is enforced while
+  streaming. See `docs/TASK_012_REPORT.md` §3a.
+- **URL fetch has no live integration test** — the Task 012 tests mock both the network and DNS (no live
+  public website is contacted); the endpoint was verified live only by the manual example.com run.
 - **Uploads are text-like only** — the allowlist is `text/plain`, `text/markdown`, `text/csv`; PDF/DOCX/
   Office or any binary format is rejected (415) until a parser dependency is separately approved. The whole
   body is read into memory before validation (bounded by `UPLOAD_MAX_BYTES`, default 2 000 000 bytes).
@@ -328,9 +389,11 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 011** (file-upload ingestion source: `POST /documents/upload` + fail-closed upload
-policy + bounded size-limit hardening, code + tests + docs) is complete and verified live (111 passed,
-0 skipped) — **not committed**.
+None blocking. **Task 012** (URL ingestion source: `POST /documents/url` + SSRF guard + connection pinning +
+streaming size cap, code + tests + docs) is complete and verified live (186 passed, 0 skipped) — **not
+committed**.
+**Task 011** (file-upload ingestion source: `POST /documents/upload` + fail-closed upload policy + bounded
+size-limit hardening) is complete, verified live, and **published** (`e8da3b0` feature + `c9fe25d` docs).
 **Task 010** (retrieval + RAG + `/chat/ask`, incl. the Task 010B prompt hardening) is complete, verified
 live, and **pushed** (`03ad032` feature + `7f44cab` docs). Task 009 (text chunking + document ingestion) is
 complete, verified live, and **pushed** (`3d9ffb7` feature + `e271845` docs). `qwen3:14b` (~9.3 GB, not
@@ -345,9 +408,13 @@ approved) still occupies disk but was not touched.
   the RAG service and the `/chat/ask` API (grounded answer + citations) (Task 010), and — from Task 011 —
   the fail-closed upload validation (bounded chunked read `read_bounded` + MIME policy + UTF-8 decode,
   `app/services/uploads.py`) and the `POST /documents/upload` API, all exercised against the real stack.
+  **Task 012** adds the SSRF guard + URL fetch/extraction (`app/services/url_fetch.py`, unit-tested with
+  mocked network/DNS) with the connection **pinned to the validated IP** (hostname kept as `Host`/SNI) via a
+  dedicated non-keep-alive fetch client (`app/clients.py`), and the `POST /documents/url` API (verified live
+  against a real public page).
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
-- **Not implemented:** external fetchers (GitHub/URL), background jobs (ARQ/Redis), PDF/DOCX ingestion,
+- **Not implemented:** the GitHub repository fetcher, background jobs (ARQ/Redis), PDF/DOCX ingestion,
   reranking / hybrid retrieval, streaming answers, Postgres/Redis clients, agents.
 
 ## 11. Git & remote status
@@ -362,11 +429,16 @@ approved) still occupies disk but was not touched.
 | Ingestion docs commit | `e271845af543a8203f62e5a0368cb2508aa3ed39` (`docs: record verified document ingestion implementation`) |
 | RAG commit | `03ad032c21929f9c5423b4a4517d867a680beb01` (`feat(api): add retrieval and RAG question answering`) |
 | RAG docs commit | `7f44cabe6cbeb5e4b00cf03ad96082f6134480cc` (`docs: record verified RAG implementation`) |
+| Upload commit | `e8da3b0` (`feat(api): add validated file upload ingestion`) |
+| Upload docs commit | `c9fe25d0cd0df95dac653eb2fc0220769387e7a4` (`docs: record Task 011 upload ingestion and security review`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `7f44cab` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `c9fe25d` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
-**Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C) are **pushed** to
-`origin/main`. **Task 011** (file-upload ingestion source, incl. the `python-multipart` dependency and the
-bounded upload size-limit hardening) is implemented, verified live (111 passed, 0 skipped) and documented
-but **not committed** — the working tree holds the uncommitted Task 011 change set.
+**Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C), and the **Task 011** feature
+(`e8da3b0`) + docs (`c9fe25d`) commits are **pushed** to `origin/main` (remote HEAD `c9fe25d`; local `main`
+in sync). **Task 012** (URL ingestion source, incl. the SSRF guard and the rebinding-pinning fix) is
+implemented, verified live (186 passed, 0 skipped) and documented but **not committed** — the working tree
+holds the uncommitted Task 012 change set (modified `config.py`/`main.py`/`clients.py`/`routers/documents.py`
++ both `.env.example` files, new `url_fetch.py` + the two new test files, plus these Task 012 documentation
+updates).

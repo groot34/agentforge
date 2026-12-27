@@ -17,9 +17,11 @@ model verification, Tasks 006/007/010-push local-commit-and-push setup, **Task 0
 dependency — Qdrant vector storage, verified live by **Task 008A**), **Task 009** (text chunking +
 document ingestion: split → embed → store, with document-level delete, exposed at `/documents/*`),
 **Task 010** (Retrieval-Augmented Generation: a retrieval service + a grounded-generation RAG service
-exposed at `POST /chat/ask`, with citations) and **Task 011** (file-upload ingestion source: a validated
-`POST /documents/upload` that decodes a text-like file and feeds the existing ingestion service). GitHub
-and URL fetchers and background jobs have not started.
+exposed at `POST /chat/ask`, with citations), **Task 011** (file-upload ingestion source: a validated
+`POST /documents/upload` that decodes a text-like file and feeds the existing ingestion service) and
+**Task 012** (URL ingestion source: `POST /documents/url`, which fetches a single URL behind an SSRF
+guard — connection pinned to the validated IP — and feeds the same ingestion service). A GitHub repository
+fetcher and background jobs have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation) in free,
@@ -52,7 +54,7 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **111 passed, 0 skipped** (Task 011, live stack up — the live Ollama tests, the live
+- Backend tests: **186 passed, 0 skipped** (Task 012, live stack up — the live Ollama tests, the live
   Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip and the live upload
   round-trip all ran). When Ollama/Docker are down the live tests **skip** for that honest reason.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
@@ -79,11 +81,27 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   dependency; see `docs/DECISIONS.md`). A focused security review (same task) hardened the size limit — the
   endpoint's memory use is now bounded by `UPLOAD_MAX_BYTES`; Starlette still spools the body before the
   route runs (see `docs/TASK_011_REPORT.md` §11 for the residual limitation).
+- **A URL-ingestion source exists** and is **verified live** (Task 012): `app/services/url_fetch.py`
+  (`validate_url`: scheme/credentials/host checks + DNS resolve-all with per-IP public-address validation;
+  `fetch_text`: disabled auto-redirects with per-hop revalidation, streaming size cap, HTML → text via the
+  standard **library**; `_pinned_target`: the request URL uses the **validated IP** as its host so the
+  transport does no second DNS lookup — closing the DNS-rebinding TOCTOU — while the hostname is kept as the
+  **`Host`** header and TLS **SNI**) and the `POST /documents/url` JSON route on `app/routers/documents.py`,
+  which delegates to the same `IngestionService`. It uses a **dedicated, non-keep-alive** fetch client
+  (`app/clients.py::create_fetch_client`, injected as `FetchClientDep`). Rejections: invalid/scheme/
+  credentials/blocked-host/non-public IP → 400, oversize → 413, unsupported content type → 415,
+  empty/undecodable → 422, upstream error/timeout → 502; a rejected fetch writes nothing to Qdrant. Policy
+  comes from `FETCH_MAX_BYTES` (default 2 000 000), `FETCH_TIMEOUT_SECONDS` (10), `FETCH_MAX_REDIRECTS` (5),
+  `FETCH_ALLOWED_SCHEMES` (`http,https`) and `FETCH_ALLOWED_MIME` (text types). **No new dependency**
+  (standard library + existing `httpx`). See `docs/TASK_012_REPORT.md` §3a for the pinning fix and its
+  verification.
 - **The foundation, handover, vector-store, ingestion and RAG commits are on `main`.** Commits
-  `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032` and `7f44cab` are on
-  `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with `origin/main`.
-- **Tasks 009 and 010 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`). **Task 011 is
-  complete and verified live but not committed** — the workspace holds the Task 011 change set.
+  `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`, `e8da3b0` and
+  `c9fe25d` are on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with
+  `origin/main` (remote HEAD `c9fe25d`).
+- **Tasks 009, 010 and 011 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`,
+  `e8da3b0`+`c9fe25d`). **Task 012 is complete and verified live but not committed** — the workspace holds
+  the Task 012 change set.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -108,9 +126,10 @@ uvicorn app.main:app --reload --port 8000
 Endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama only so far), the Task 008
 vector API (`POST /vector/points`, `POST /vector/search`, `GET /vector/points/{id}`,
 `DELETE /vector/points/{id}`), the Task 009 document API (`POST /documents/ingest`,
-`DELETE /documents/{document_id}`), the Task 011 upload endpoint (`POST /documents/upload`, multipart) and
-the Task 010 RAG endpoint (`POST /chat/ask`). Vector, document, upload and chat endpoints require Qdrant
-running; ingestion, upload and chat also need Ollama (chat needs the chat model too).
+`DELETE /documents/{document_id}`), the Task 011 upload endpoint (`POST /documents/upload`, multipart),
+the Task 012 URL endpoint (`POST /documents/url`, JSON) and the Task 010 RAG endpoint (`POST /chat/ask`).
+Vector, document, upload, URL and chat endpoints require Qdrant running; ingestion, upload, URL and chat
+also need Ollama (chat needs the chat model too); the URL endpoint additionally needs outbound network.
 
 **Frontend:**
 ```powershell
@@ -126,7 +145,7 @@ npm run dev            # http://localhost:3000
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 111 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 186 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -135,8 +154,9 @@ npm run lint
 npx tsc --noEmit
 ```
 The **unit** tests (`test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
-`test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_documents_api.py`,
-`test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use `httpx.MockTransport` and always run. The
+`test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_url_fetch.py`,
+`test_documents_api.py`, `test_documents_url_api.py`, `test_retrieval.py`, `test_rag.py`,
+`test_chat_api.py`) use `httpx.MockTransport` (the URL tests also mock DNS) and always run. The
 live integration tests (`test_ollama.py`, `test_qdrant_live.py`, `test_ingestion_live.py`,
 `test_upload_live.py`, `test_rag_live.py`) run when Ollama (and, for the Qdrant/ingestion/upload/RAG ones,
 Qdrant) is up and the approved models are installed; they skip only for that reason.
@@ -155,12 +175,15 @@ Qdrant) is up and the approved models are installed; they skip only for that rea
 
 ## 8. The currently approved task
 
-Task 011 (file-upload ingestion source, incl. the upload size-limit hardening) is **complete and verified
-live (111 passed, 0 skipped)** but **not committed** — the workspace holds the Task 011 change set.
-Task 010 (Retrieval-Augmented Generation) is complete, verified live and **pushed** (`03ad032` + `7f44cab`);
-Task 009 (text chunking & document ingestion) is complete, verified live and **pushed**. See
-`docs/NEXT_TASK.md` for the next proposed task (Task 012 — URL ingestion source with an SSRF guard), which
-is **proposed and awaiting owner approval**. Do not begin it, commit, or push until it is approved.
+Task 012 (URL ingestion source with an SSRF guard, incl. the DNS-rebinding connection-pinning fix) is
+**complete and verified live (186 passed, 0 skipped)** but **not committed** — the workspace holds the
+Task 012 change set. Task 011 (file-upload
+ingestion source, incl. the upload size-limit hardening) is complete, verified live and **published**
+(`e8da3b0` + `c9fe25d`). Task 010 (Retrieval-Augmented Generation) is complete, verified live and
+**pushed** (`03ad032` + `7f44cab`); Task 009 (text chunking & document ingestion) is complete, verified
+live and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 013 — GitHub repository
+ingestion source), which is **proposed and awaiting owner approval**. Do not begin it, commit, or push
+until it is approved.
 
 ## 9. How to update documentation after you finish
 

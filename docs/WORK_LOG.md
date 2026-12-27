@@ -499,4 +499,132 @@ push).
 
 ---
 
+## Task 012 — URL ingestion source with SSRF protection
+
+**Date:** 2026-12-27
+**Work completed:**
+- Added `app/services/url_fetch.py`: an SSRF-hardened URL fetcher + text extractor. `validate_url()`
+  treats the URL as untrusted — allows only the configured schemes (`http`/`https`), rejects embedded
+  credentials (`user:pass@`), empty/blocked hostnames (`localhost`, `*.localhost`,
+  `metadata.google.internal`, …), resolves the host (`asyncio.getaddrinfo`) and rejects the URL if **any**
+  resolved address is not public. `is_public_address()` parses the IP with `ipaddress`, unwraps IPv4-mapped
+  IPv6 (`::ffff:127.0.0.1`), and explicitly rejects `is_private`/`is_loopback`/`is_link_local`/
+  `is_multicast`/`is_reserved`/`is_unspecified` before requiring `is_global` (a bare `is_global` check is
+  **insufficient** — it accepts IPv4 multicast, e.g. `224.0.0.1`; discovered empirically). Auto-redirects
+  are disabled (`follow_redirects=False`) and each hop is re-validated through the same guard with a
+  bounded redirect count (`fetch_max_redirects`); the cloud-metadata IP range is covered by the private/
+  link-local/reserved checks. No string matching or hostname-only checks are relied upon.
+- Fetch + extraction: streams the body with `client.stream(...)` and a bounded reader
+  (`aiter_bytes` + running-total check → **413** before the whole body is buffered), enforces
+  `fetch_timeout_seconds` for connect/read/write, accepts only `fetch_allowed_mime` text types
+  (**415** otherwise), decodes with a declared-charset fallback and `errors="replace"` (invalid encodings
+  are safe), rejects empty/undecodable (**422**) and converts unsupported upstream statuses / transport
+  failures / timeouts to **502**. HTML is converted to readable text with the **standard library**
+  `html.parser.HTMLParser` (skips `script`/`style`/`noscript`/`template`/`head`/`svg`, collapses
+  whitespace) — **no new dependency**.
+- Extended `Settings` (`app/config.py`): `fetch_max_bytes` (default **2 000 000**, `gt=0`),
+  `fetch_timeout_seconds` (default **10.0**, `gt=0`), `fetch_max_redirects` (default **5**, 0–10),
+  `fetch_allowed_schemes` (default `http,https`), `fetch_allowed_mime` (default
+  `text/plain,text/markdown,text/html,application/xhtml+xml`), plus `fetch_allowed_scheme_list` /
+  `fetch_allowed_mime_list` properties and a `model_validator` rejecting empty allowlists. Added all five
+  to `.env.example` and `services/api/.env.example`.
+- Added `POST /documents/url` to `app/routers/documents.py` (`UrlIngestRequest`: `url` non-empty,
+  optional `document_id`, optional `metadata`). It fetches + extracts via `fetch_text`, merges a
+  `source_url` metadata default and delegates to the existing `IngestionService.ingest()` — the ingestion
+  funnel stays the single entry point. Returns the same `IngestResponse` (201). Added an
+  `HttpClientDep` dependency reusing the shared lifespan `httpx.AsyncClient`.
+- Registered a single `FetchError` handler in `app/main.py` returning `{"detail": ...}` with the carried
+  status code (400 invalid/disallowed, 413 oversize, 415 media type, 422 empty/undecodable, 502 upstream).
+- Tests: `test_url_fetch.py` (51 unit — SSRF guard accept/reject tables incl. multicast, validate_url,
+  HTML→text, decode, streaming happy paths, oversize/empty/content-type rejections, SSRF rejection without
+  issuing a request, redirect revalidation, upstream failures/timeouts) and `test_documents_url_api.py`
+  (19 API — HTML/text ingestion, metadata/`source_url`, and rejections that assert **no ingestion**
+  occurred). Network and DNS are **mocked** (`httpx.MockTransport` + an injected `Resolver`); no live
+  website is contacted.
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, this entry and
+  the continuity files; created `docs/TASK_012_REPORT.md`.
+
+**Files created:** `services/api/app/services/url_fetch.py`, `services/api/tests/test_url_fetch.py`,
+`services/api/tests/test_documents_url_api.py`, `docs/TASK_012_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/routers/documents.py`, `.env.example`, `services/api/.env.example`, `README.md`,
+`docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`,
+`docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest tests/test_url_fetch.py tests/test_documents_url_api.py -q`;
+`pytest -q -rs`; `ruff check app tests`; `uvicorn app.main:app --host 127.0.0.1 --port 8010` + live HTTP
+calls (`POST /documents/url` → example.com, `/vector/search`, SSRF rejection probes, delete) and
+`curl`/`Invoke-RestMethod` against Qdrant to confirm cleanup.
+**Tests and results:** focused run
+`pytest tests/test_url_fetch.py tests/test_documents_url_api.py -q` → **70 passed in 1.01s**. Full suite
+`pytest -q -rs` → **181 passed in 60.88s** (0 skipped — the live Ollama, Qdrant, ingestion, upload and RAG
+round-trips all ran alongside the 70 new Task 012 tests). `ruff check app tests` → **All checks passed!**
+Live HTTP (port 8010, real network + Qdrant + Ollama): `POST /documents/url`
+`{"url":"https://example.com","document_id":"url-manual-1"}` → **201**
+`{"document_id":"url-manual-1","chunks":1,"point_ids":["5921078f-…"]}`; `POST /vector/search`
+("example domain") → top hit `score=0.69249487`, payload `source_url=https://example.com
+document_id=url-manual-1`; SSRF probes all **400**: `http://127.0.0.1/`, `http://169.254.169.254/latest/
+meta-data/`, `ftp://example.com/x`, `http://user:pass@example.com/`; `DELETE /documents/url-manual-1` →
+`{"deleted":1}`; search after delete → 0 hits. Cleanup: `agentforge_chunks` back to **0** points
+(`status=green`, 768-dim Cosine).
+**Problems:** The first SSRF draft used only `ipaddress.is_global`, which wrongly accepted IPv4 multicast
+(`224.0.0.1`) on Python 3.12 — fixed by explicitly rejecting the private/loopback/link-local/multicast/
+reserved/unspecified categories first (a test now pins this). Host port 8000 was again occupied by an
+unrelated local container, so the API was bound to `127.0.0.1:8010` for the HTTP checks (default-port
+deviation only). No new dependency was needed.
+**Git commit:** none — the workspace holds the uncommitted Task 012 change set (owner review pending; do
+not commit or push). Task 011 was **published** before this task (`e8da3b0` feature + `c9fe25d` docs), so
+the working tree now holds **only** the Task 012 change set plus these documentation updates.
+
+---
+
+## Task 012 (review) — DNS-rebinding TOCTOU: pin the connection to the validated IP
+
+**Date:** 2026-12-27
+**Work completed:**
+- **Confirmed the TOCTOU was real.** The original `fetch_text` called `validate_url` (which resolves the
+  host and validates every address) but **discarded** the returned `ResolvedURL`, then handed the original
+  *hostname* to `httpx`. httpx/httpcore performs its **own** DNS lookup at connect time
+  (`httpcore/_async/connection.py`: `connect_tcp(host=self._origin.host, …)`), so a hostname that resolved
+  publicly at validation could resolve to `127.0.0.1`/`169.254.169.254` at connect — an exploitable window.
+- **Fix — pin the connect target to the validated IP (public httpx API only).** Added
+  `app/services/url_fetch.py::_pinned_target(resolved)`, which rebuilds the request URL with the **first
+  validated address** as its host (IPv6 bracketed, non-default port preserved). Because the host is an IP
+  literal the transport performs **no second DNS lookup**. The original hostname is preserved as the
+  **`Host`** header (with port) and, for HTTPS, as the **`sni_hostname` request extension** (honoured by
+  httpcore: `server_hostname = sni_hostname or origin_host`), so TLS SNI and certificate hostname
+  verification still target the hostname. **TLS is never weakened**; `_extract` reports the hostname-based
+  URL so provenance stays user-facing; redirects are still re-resolved and re-validated per hop.
+- **Dedicated, non-keep-alive fetch client.** Added `app/clients.py::create_fetch_client` /
+  `get_fetch_client` (wired in the `app/main.py` lifespan, injected via `FetchClientDep` in
+  `app/routers/documents.py`). Pinning rewrites the URL host to the IP, so the pool would be keyed by IP;
+  two hostnames sharing an IP must never reuse each other's TLS connection, so keep-alive is disabled for
+  the fetch path. The shared Ollama/Qdrant pool is untouched.
+- **No custom transport needed.** A connect-layer IP override is not exposed by httpx's public transport
+  API; a custom transport would need httpcore private internals or a re-implementation. URL-host rewriting
+  with `Host`+SNI preserved achieves the same guarantee with public API.
+- **Regression tests.** Added unit tests (`test_url_fetch.py`: public-then-private rebinding resolver ⇒
+  exactly one DNS lookup, connection reaches the validated public IP with the hostname as `Host`; `Host`
+  hostname+port; HTTPS `sni_hostname`; IPv6 bracketing) and an API test (`test_documents_url_api.py`:
+  public-then-private resolver ⇒ 201 and only the validated public IP contacted).
+
+**Files modified:** `services/api/app/services/url_fetch.py` (add `_pinned_target`; pinned `fetch_text`),
+`services/api/app/clients.py` (`create_fetch_client`/`get_fetch_client`),
+`services/api/app/main.py` (lifespan creates/closes the fetch client),
+`services/api/app/routers/documents.py` (`FetchClientDep`), `services/api/tests/test_url_fetch.py`,
+`services/api/tests/test_documents_url_api.py`, `docs/DECISIONS.md`, `docs/TASK_012_REPORT.md` (§3a),
+`docs/PROJECT_STATE.md`, `docs/AGENT_HANDOFF.md`, `docs/NEXT_TASK.md`, `docs/WORK_LOG.md`. **No new
+dependency.**
+**Commands executed:** `pytest tests/test_url_fetch.py tests/test_documents_url_api.py -q`;
+`pytest -q -rs`; `ruff check app tests`; a throwaway live TLS probe (real HTTPS through the pinned path —
+certificate verified against the hostname via SNI — plus a metadata-URL rejection), since removed.
+**Tests and results:** focused run → **75 passed** (70 before the fix); full suite `pytest -q -rs` →
+**186 passed in 61.27s** (0 skipped). `ruff check app tests` → **All checks passed!** Live probe: HTTPS with
+pinned IP + SNI succeeded (cert verified against the hostname) and `169.254.169.254` was rejected **400**.
+**Problems:** none blocking. Residual (documented, not solved): the guard still does not proxy egress or
+enforce a per-host allowlist, and the pin uses the **first** validated address only (fine materially — every
+address was validated public — but a multi-A host is not load-balanced across its IPs by this path).
+**Git commit:** none — still the Task 012 change set, uncommitted (owner review pending; do not commit or push).
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

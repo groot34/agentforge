@@ -270,3 +270,87 @@ the whole body to a temp file before the route runs (its `max_part_size` caps fo
 so a truly early rejection would need a `Content-Length` pre-check / ASGI middleware or a server-level body
 limit — deliberately **out of scope** for this focused fix and recorded as a residual limitation in
 `docs/TASK_011_REPORT.md` §11.
+
+## 2026-12-27 — SSRF guard by resolving and validating every address; bounded manual redirects — Task 012
+
+**Context.** The second ingestion *source* fetches a user-supplied **URL** — untrusted input that can be
+aimed at internal services (`http://127.0.0.1/`), the cloud metadata endpoint
+(`http://169.254.169.254/…`) or a private host, and can be disguised with DNS rebinding (a hostname that
+resolves to a public IP at validation time and a private one at request time) or with a redirect to a
+prohibited target. `AGENTS.md` §7 requires an **SSRF guard before fetch**; the task explicitly forbids
+relying on string matching or hostname checks alone. This needs a policy — on the guard, on redirects and
+on the parsing dependency — without adding one.
+**Decision.**
+- **Guard is address-based, not string-based.** `app/services/url_fetch.py::validate_url` allows only the
+  configured schemes (`FETCH_ALLOWED_SCHEMES`, default `http,https`), rejects URLs with embedded
+  credentials, rejects known-bad hostnames (`localhost`, `*.localhost`, `metadata.google.internal`, …),
+  then **resolves the hostname (`asyncio.getaddrinfo`) and validates every returned address**; the URL is
+  rejected if **any** address is not public. `is_public_address` parses the literal with `ipaddress`,
+  unwraps IPv4-mapped IPv6 (`::ffff:127.0.0.1`), and explicitly rejects private/loopback/link-local/
+  multicast/reserved/unspecified ranges before requiring `is_global` (a bare `is_global` check is
+  insufficient — it accepts IPv4 multicast on Python 3.12).
+- **Redirects are disabled and revalidated hop-by-hop.** The shared client is called with
+  `follow_redirects=False`; each `Location` is resolved via `urljoin` and re-run through the same guard,
+  bounded by `FETCH_MAX_REDIRECTS` (default 5). A redirect to a prohibited address is a 400 and is never
+  followed.
+- **Fetch limits and extraction without a new dependency.** The body is streamed (`client.stream` +
+  `aiter_bytes` with a running-total check) and rejected with **413** as soon as it exceeds
+  `FETCH_MAX_BYTES` (default **2 000 000**) — never fully buffered. Only `FETCH_ALLOWED_MIME` text types
+  are accepted (**415**); decoding falls back safely (**422** on empty/undecodable). HTML → text uses the
+  standard-library `html.parser.HTMLParser` (skipping `script`/`style`/`noscript`/`template`/`head`/`svg`).
+  Timeouts come from `FETCH_TIMEOUT_SECONDS` (default 10). Typed `FetchError` carries the HTTP status; a
+  single handler in `main.py` maps it, keeping the HTTP concern in the HTTP layer.
+- **Test seam.** DNS is injected as a `Resolver` callable (default `resolve_host`) and the HTTP client is
+  a `MockTransport`, so the guard and the fetch are exercised with **no live network or DNS**.
+**Rationale.** Validating the resolved addresses — rather than the URL string — is the only way to catch
+rebinding-style and numeric-encoding tricks, and rejecting on **any** non-public address is the
+fail-closed choice. Disabling auto-redirects and revalidating each hop removes the common "redirect
+straight to `169.254.169.254`" bypass. Streaming the body behind a hard cap makes the size limit actually
+protect memory, mirroring the Task 011 upload fix. Reusing the existing `httpx` client and the standard
+library keeps the dependency surface at zero, consistent with the "prefer the standard library" rule.
+**Residual limitation (recorded, not solved):** the validation resolve and httpx's own connect-time
+resolve are separate, so a determined TOCTOU/rebinding window remains; a full fix needs connection
+pinning to the validated IP or an egress proxy — out of scope here and documented in
+`docs/TASK_012_REPORT.md`.
+
+## 2026-12-27 — Pin the URL-fetch connection to the validated IP — Task 012 security review
+
+**Context.** A security review of Task 012 confirmed the DNS-rebinding TOCTOU was real: `validate_url`
+resolved the hostname and validated every address, but the returned `ResolvedURL` was **discarded** and
+`fetch_text` handed the *hostname* to `httpx`, which performs its **own** DNS lookup at connect time
+(httpcore's `connect_tcp(host=self._origin.host, …)`). A hostname that resolved publicly at validation
+could therefore resolve to `127.0.0.1`/`169.254.169.254` at connect. The review asked whether the
+validated IP could be pinned while preserving the `Host` header, TLS certificate verification, TLS SNI,
+pooling behaviour and redirect validation.
+
+**Decision.** Pin the connect target to the validated IP using only httpx's **public** API:
+- `app/services/url_fetch.py::_pinned_target(resolved)` builds the request URL with the **first validated
+  address** as its host (IPv6 bracketed), a non-default port preserved. Because the host is an IP literal
+  the transport performs no further DNS lookup — closing the rebinding window.
+- The original hostname is preserved as the **`Host`** header (with port) and, for HTTPS, as the
+  **`sni_hostname` request extension** (honoured by httpcore: `server_hostname = sni_hostname or
+  origin_host`). TLS SNI and certificate hostname verification therefore target the hostname, not the IP;
+  **TLS is never weakened** and no certificate validation is disabled.
+- Redirects are unchanged: each `Location` is still re-resolved and re-validated before the next pinned
+  request, so redirect validation keeps working.
+- A **dedicated, non-keep-alive** fetch client (`app/clients.py::create_fetch_client`, wired in
+  `app/main.py` lifespan; injected via `get_fetch_client` → `FetchClientDep` in
+  `app/routers/documents.py`) is used for URL fetches. Because the pool would otherwise be keyed by IP,
+  two hostnames that share an IP must never reuse one another's TLS connection; disabling keep-alive
+  prevents that. The shared Ollama/Qdrant client is untouched, so its pooling is preserved.
+- **Tests.** New unit/API regression tests assert the request reaches the validated public IP
+  with the hostname as `Host`/SNI, and that a hostname resolving public-then-private still connects only
+  to the validated public address (exactly one DNS lookup).
+
+**Rationale.** Pinning the IP is the only way to actually close the TOCTOU; doing it with public API
+(URL host + `Host` header + `sni_hostname` extension) avoids a fragile custom transport that would need
+httpcore private internals or a re-implementation of httpx's transport. Keeping TLS verification and SNI
+on the hostname preserves correct certificate validation. Isolating the fetch client to a non-keep-alive
+instance avoids a cross-host TLS-reuse hazard while leaving application pooling intact. A fully
+pooling-preserving pin (connect-layer override) would require private internals and was deliberately not
+taken; an egress proxy remains the strongest production posture.
+
+**Cross-references / follow-ups.** Supersedes the "residual limitation (recorded, not solved)" note in
+the Task 012 entry above. **Git caveat discovered during this review (unrelated to Task 012):** the
+working tree still contains the Task 012 change set on top of `c9fe25d` — nothing was committed or
+pushed by this review.
