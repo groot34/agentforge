@@ -32,10 +32,19 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000"
 
     # Infrastructure connections. Qdrant is used from Phase 2 (Task 008) and has
-    # a documented local default; Postgres and Redis clients land in later phases,
-    # so their URLs stay optional. Values (which may carry credentials) come from
+    # a documented local default. Values (which may carry credentials) come from
     # the environment, never source.
+    #
+    # PostgreSQL is the durable metadata store (Task 019). It stays **optional**:
+    # the API is fully functional without it in the current phase (ingestion is
+    # not yet wired to write metadata), so when ``database_url`` is unset no
+    # engine is created and readiness does not probe Postgres. When it *is* set
+    # the DSN must use SQLAlchemy's async PostgreSQL dialect
+    # (``postgresql+asyncpg://``).
     database_url: str | None = None
+    # Bound on opening a database connection so an unreachable Postgres fails
+    # fast instead of stalling startup or a request.
+    db_connect_timeout_seconds: float = Field(default=5.0, gt=0)
     # Redis backs the ARQ background job queue (Phase 2, Task 015). It runs in
     # Docker (infra/docker-compose.yml) bound to the IPv4 loopback (127.0.0.1),
     # which is why the default uses ``127.0.0.1`` and not ``localhost``: on

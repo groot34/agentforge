@@ -13,10 +13,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Self
 
 import httpx
 import pytest
 from httpx import ASGITransport
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.clients import get_http_client, get_qdrant_client
 from app.main import app
@@ -44,6 +46,36 @@ class _FakeRedisPool:
         if self.fail_ping:
             raise ConnectionError("redis down")
         return True
+
+
+class _FakeConnection:
+    """Async-context-manager connection returned by :class:`_FakeEngine`."""
+
+    def __init__(self, engine: _FakeEngine) -> None:
+        self._engine = engine
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    async def execute(self, *_args: object, **_kwargs: object) -> None:
+        if self._engine.delay:
+            await asyncio.sleep(self._engine.delay)
+        if self._engine.fail:
+            raise SQLAlchemyError("postgres down")
+
+
+class _FakeEngine:
+    """Stand-in for the SQLAlchemy async engine used by the readiness probe."""
+
+    def __init__(self, *, fail: bool = False, delay: float = 0.0) -> None:
+        self.fail = fail
+        self.delay = delay
+
+    def connect(self) -> _FakeConnection:
+        return _FakeConnection(self)
 
 
 @pytest.fixture
@@ -236,3 +268,66 @@ async def test_ready_degraded_when_both_dependencies_unavailable(
             "redis": "unavailable",
         },
     }
+
+
+@asynccontextmanager
+async def _postgres(engine: _FakeEngine) -> AsyncIterator[None]:
+    """Install a fake Postgres engine on ``app.state`` for one test.
+
+    The readiness probe reads the lifespan-managed engine off ``app.state`` via
+    :func:`app.db.get_db_engine`, so installing (and restoring) it here exercises
+    the optional Postgres branch without a live database.
+    """
+    previous = getattr(app.state, "db_engine", None)
+    app.state.db_engine = engine
+    try:
+        yield
+    finally:
+        app.state.db_engine = previous
+
+
+async def test_ready_omits_postgres_when_unconfigured(client: httpx.AsyncClient) -> None:
+    """With no DSN configured the probe reports no ``postgres`` key (unchanged)."""
+    async with _dependencies(_handler()):
+        resp = await client.get("/health/ready")
+    assert resp.status_code == 200
+    assert resp.json()["checks"] == {"ollama": "ok", "qdrant": "ok", "redis": "ok"}
+
+
+async def test_ready_reports_postgres_when_configured_and_reachable(
+    client: httpx.AsyncClient,
+) -> None:
+    async with _dependencies(_handler()), _postgres(_FakeEngine()):
+        resp = await client.get("/health/ready")
+    assert resp.status_code == 200
+    assert resp.json() == {
+        "status": "ready",
+        "checks": {"ollama": "ok", "qdrant": "ok", "redis": "ok", "postgres": "ok"},
+    }
+
+
+async def test_ready_degraded_when_postgres_unreachable(
+    client: httpx.AsyncClient,
+) -> None:
+    async with _dependencies(_handler()), _postgres(_FakeEngine(fail=True)):
+        resp = await client.get("/health/ready")
+    assert resp.status_code == 503
+    assert resp.json() == {
+        "status": "degraded",
+        "checks": {
+            "ollama": "ok",
+            "qdrant": "ok",
+            "redis": "ok",
+            "postgres": "unavailable",
+        },
+    }
+
+
+async def test_ready_degraded_when_postgres_times_out(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(health, "READINESS_TIMEOUT_SECONDS", 0.05)
+    async with _dependencies(_handler()), _postgres(_FakeEngine(delay=0.5)):
+        resp = await client.get("/health/ready")
+    assert resp.status_code == 503
+    assert resp.json()["checks"]["postgres"] == "unavailable"

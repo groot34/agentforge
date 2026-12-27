@@ -8,6 +8,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.clients import (
     create_fetch_client,
@@ -16,6 +18,7 @@ from app.clients import (
     create_redis_pool,
 )
 from app.config import Settings, get_settings
+from app.db import create_db_engine, create_session_factory, init_models
 from app.routers import chat, documents, health, jobs, vector
 from app.services.github_fetch import GitHubError
 from app.services.ollama import OllamaError
@@ -62,6 +65,24 @@ async def _try_create_redis_pool(settings: Settings):
     return pool
 
 
+async def _ensure_metadata_schema(engine: AsyncEngine) -> None:
+    """Best-effort, additive metadata-schema bootstrap.
+
+    Postgres is the durable metadata store, but the store is optional in this
+    phase (ingestion is not yet wired to write to it) and the API can serve every
+    endpoint without it. An unreachable database is therefore logged, not fatal:
+    the engine stays lazy and readiness reports Postgres unavailable. The
+    bootstrap is idempotent and only ever creates *missing* tables, so an
+    existing database is never altered or emptied.
+    """
+    try:
+        await init_models(engine)
+    except (SQLAlchemyError, OSError) as exc:
+        logger.warning("Postgres unavailable at startup; metadata schema not ensured: %s", exc)
+        return
+    logger.info("Metadata schema ensured (documents, ingestion_jobs)")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Create app-scoped resources on startup and release them on shutdown.
@@ -79,6 +100,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     The ARQ Redis pool backs the background job queue. Redis being down does not
     stop the API from starting (the synchronous endpoints keep working and
     readiness reports it), so its creation is best-effort.
+
+    The PostgreSQL engine backs the durable metadata store (documents + ingestion
+    jobs). It is optional: without ``database_url`` it is ``None`` and nothing
+    changes. When configured, an unreachable database does not stop startup
+    either — the engine connects lazily and readiness reports Postgres
+    unavailable — so synchronous and asynchronous ingestion keep working.
     """
     settings = get_settings()
     app.state.http_client = create_http_client(settings)
@@ -92,9 +119,26 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     app.state.redis_pool = await _try_create_redis_pool(settings)
 
+    # PostgreSQL metadata store (Task 019). Optional: without ``database_url`` no
+    # engine is created and the API runs exactly as before. When configured, the
+    # engine (and its session factory) live for the whole application lifetime,
+    # mirroring the other clients, and the schema is bootstrapped additively.
+    app.state.db_engine = create_db_engine(settings)
+    if app.state.db_engine is not None:
+        app.state.db_session_factory = create_session_factory(app.state.db_engine)
+        logger.info("Metadata database engine initialised")
+        await _ensure_metadata_schema(app.state.db_engine)
+    else:
+        app.state.db_session_factory = None
+        logger.info("Metadata database not configured; running without Postgres metadata")
+
     try:
         yield
     finally:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is not None:
+            await engine.dispose()
+            logger.info("Metadata database engine disposed")
         pool = getattr(app.state, "redis_pool", None)
         if pool is not None:
             await pool.aclose()
