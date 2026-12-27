@@ -109,6 +109,25 @@ class VectorStore:
         """Count stored points whose payload ``key`` equals ``value``."""
         return await self._qdrant.count(key=key, value=value)
 
+    async def list_ids_by_metadata(self, key: str, value: Any) -> list[str | int]:
+        """Return the ids of stored points whose payload ``key`` equals ``value``.
+
+        Used to snapshot a document's existing chunks so a replacement can be
+        written before the superseded points are removed (see
+        :meth:`app.services.ingestion.IngestionService.replace_document`).
+        """
+        return await self._qdrant.scroll_ids(key=key, value=value)
+
+    async def list_by_metadata(self, key: str, value: Any) -> list[dict[str, Any]]:
+        """Return raw stored points (``id`` + ``payload``) for a payload key/value.
+
+        Used to inspect a whole group of documents — e.g. every file of one
+        repository — so those whose source path is no longer present can be
+        pruned (see
+        :meth:`app.services.ingestion.IngestionService.prune_stale_documents`).
+        """
+        return await self._qdrant.scroll(key=key, value=value)
+
     async def delete_by_metadata(self, key: str, value: Any) -> int:
         """Delete every point whose payload ``key`` equals ``value``.
 

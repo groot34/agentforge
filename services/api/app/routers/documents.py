@@ -17,9 +17,19 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.clients import get_fetch_client, get_http_client, get_qdrant_client
+from app.services.github_fetch import (
+    GitHubError,
+    RepoRef,
+    fetch_file_text,
+    list_repository_files,
+    parse_repository,
+    resolve_ref,
+)
 from app.services.ingestion import IngestionService, build_ingestion_service
+from app.services.ollama import OllamaError
+from app.services.qdrant import QdrantError
 from app.services.uploads import extract_text, read_bounded
-from app.services.url_fetch import fetch_text
+from app.services.url_fetch import FetchError, fetch_text
 from app.services.vector_store import build_vector_store
 
 logger = logging.getLogger(__name__)
@@ -193,4 +203,228 @@ async def ingest_url(
         document_id=result.document_id,
         chunks=result.chunks,
         point_ids=result.point_ids,
+    )
+
+
+class GitHubIngestRequest(BaseModel):
+    """Ingest a public GitHub repository's source/documentation files."""
+
+    repository_url: NonEmptyText = Field(
+        description=(
+            "Public GitHub repository URL (https://github.com/<owner>/<repo>, "
+            "optionally /tree/<ref>[/subpath]) or the '<owner>/<repo>' shorthand."
+        )
+    )
+    document_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional prefix for each file's document id; a deterministic "
+            "'github:<owner>/<repo>' prefix (commit-free, latest-state) is used "
+            "when omitted."
+        ),
+    )
+    ref: str | None = Field(
+        default=None,
+        description="Optional branch, tag or commit SHA (overrides any ref in the URL).",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict, description="Metadata copied onto every stored chunk."
+    )
+
+
+class GitHubFileResult(BaseModel):
+    """One repository file's ingestion outcome (path plus id/chunks or reason)."""
+
+    path: str
+    document_id: str | None = None
+    chunks: int = 0
+    reason: str | None = None
+
+
+class GitHubIngestResponse(BaseModel):
+    """Summary of a repository ingestion with processed/skipped/failed counts."""
+
+    repository_url: str
+    owner: str
+    repository: str
+    ref: str
+    commit_sha: str
+    files_selected: int
+    files_processed: int
+    files_skipped: int
+    files_failed: int
+    files_excluded: int
+    total_chunks: int
+    limit_reached: bool
+    documents: list[GitHubFileResult]
+    skipped: list[GitHubFileResult]
+    failed: list[GitHubFileResult]
+
+
+def _file_document_id(prefix: str, repo_slug: str, path: str) -> str:
+    """Stable, repository-scoped per-file document id (latest-state identity).
+
+    The id is ``<prefix>:<owner>/<repo>:<path>`` and deliberately **excludes** the
+    commit SHA: a newer commit's version of a file then targets the *same* id and
+    **replaces** the earlier content instead of accumulating a second, stale copy.
+    The repository identity keeps files of two different repositories isolated
+    (even under a shared caller prefix) and the path keeps a repository's files
+    from mixing under one id. The commit that produced the current content is
+    recorded in metadata (``repository_commit``), not in the id.
+    """
+    return f"{prefix}:{repo_slug}:{path}"
+
+
+def _github_metadata(repo: RepoRef, listing_ref: str, commit_sha: str, path: str) -> dict[str, Any]:
+    """Source provenance written onto every chunk (authoritative, not spoofable)."""
+    return {
+        "source_type": "github",
+        "repository_url": f"https://github.com/{repo.slug}",
+        "repository_owner": repo.owner,
+        "repository_name": repo.repo,
+        "repository_ref": listing_ref,
+        "repository_commit": commit_sha,
+        "file_path": path,
+    }
+
+
+@router.post(
+    "/github", response_model=GitHubIngestResponse, status_code=status.HTTP_201_CREATED
+)
+async def ingest_github_repository(
+    payload: GitHubIngestRequest,
+    service: ServiceDep,
+    fetch_client: FetchClientDep,
+) -> GitHubIngestResponse:
+    """Fetch a public GitHub repository's text files and ingest each one.
+
+    The repository reference is untrusted: :func:`parse_repository` accepts only
+    ``github.com`` URLs (or the ``owner/repo`` shorthand), and
+    :func:`list_repository_files` / :func:`fetch_file_text` contact only the
+    configured GitHub REST/raw hosts, validating and IP-pinning every hop through
+    the Task 012 SSRF guard. Files are filtered by an extension allowlist, an
+    excluded-directory list and a lockfile denylist, and bounded by file-count,
+    per-file and total-size caps. Nothing reaches the ingestion service until it
+    has passed all of the above.
+
+    Each file becomes its own document with a **stable, repository-scoped** id
+    ``<prefix>:<owner>/<repo>:<path>`` (``<prefix>`` = ``document_id`` else
+    ``github``). The commit SHA is stored in metadata, **not** in the id, so a
+    newer commit's version of a file replaces the previous one instead of
+    accumulating a second, stale copy (latest-state identity), while different
+    repositories and different paths can never collide. Replacement is
+    failure-safe: the previously stored chunks are removed only after the new
+    content is written, so a failed embed/store leaves the earlier document
+    intact. After a **complete** listing, files the commit removed or renamed away
+    are pruned so their earlier chunks do not linger as stale search results; a
+    capped (``limit_reached``) listing is never used for pruning. Per-file fetch
+    failures are reported in ``skipped``/``failed`` with a reason rather than
+    being silently dropped, so partial failures are explicit. Invalid reference →
+    400, repo/ref not found → 404, rate limit → 503, upstream failure, a
+    disallowed host or a truncated (too-large) file tree → 502, oversize
+    individual file → 413 (per-file, skipped).
+    """
+    settings = service.settings
+    repo = resolve_ref(parse_repository(payload.repository_url), payload.ref)
+    listing = await list_repository_files(
+        repo, settings=settings, client=fetch_client
+    )
+
+    base = (payload.document_id or "").strip()
+    prefix = base or "github"
+
+    documents: list[GitHubFileResult] = []
+    skipped: list[GitHubFileResult] = []
+    failed: list[GitHubFileResult] = []
+    total_chunks = 0
+    total_bytes = 0
+
+    for candidate in listing.candidates:
+        document_id = _file_document_id(prefix, repo.slug, candidate.path)
+        if total_bytes >= settings.github_max_total_bytes:
+            skipped.append(
+                GitHubFileResult(path=candidate.path, reason="total size limit reached")
+            )
+            continue
+        try:
+            text = await fetch_file_text(
+                repo,
+                listing.commit_sha,
+                candidate.path,
+                settings=settings,
+                client=fetch_client,
+            )
+        except FetchError as exc:
+            skipped.append(GitHubFileResult(path=candidate.path, reason=str(exc)))
+            continue
+        except GitHubError as exc:
+            failed.append(GitHubFileResult(path=candidate.path, reason=str(exc)))
+            continue
+
+        size = len(text.encode("utf-8"))
+        if total_bytes + size > settings.github_max_total_bytes:
+            skipped.append(
+                GitHubFileResult(path=candidate.path, reason="total size limit reached")
+            )
+            continue
+        total_bytes += size
+
+        metadata = dict(payload.metadata)
+        metadata.update(_github_metadata(repo, listing.ref, listing.commit_sha, candidate.path))
+        try:
+            # Failure-safe replace: the deterministic id means re-ingesting the
+            # same repo/file overwrites its earlier chunks, but the old content is
+            # only removed after the new content is written, so a failed embed or
+            # store leaves the previously ingested document intact.
+            result = await service.replace_document(
+                text=text, document_id=document_id, metadata=metadata
+            )
+        except (OllamaError, QdrantError) as exc:
+            failed.append(GitHubFileResult(path=candidate.path, reason=str(exc)))
+            continue
+
+        documents.append(
+            GitHubFileResult(
+                path=candidate.path, document_id=result.document_id, chunks=result.chunks
+            )
+        )
+        total_chunks += result.chunks
+
+    # Latest-state identity: a file this commit removed or renamed away would
+    # otherwise leave its earlier chunks behind as stale, duplicated results, so
+    # prune the repository's documents whose path is no longer selected. Only a
+    # complete listing is authoritative about which files still exist, so a capped
+    # (limit_reached) listing is never used for pruning (a truncated tree already
+    # failed above). Present files — including any that failed to re-ingest — keep
+    # their previous version, and the repository filter keeps other repositories
+    # untouched. Cleanup is best-effort: it never fails a request whose files were
+    # ingested.
+    if not listing.limit_reached:
+        try:
+            await service.prune_stale_documents(
+                match_key="repository_url",
+                match_value=f"https://github.com/{repo.slug}",
+                path_key="file_path",
+                keep_paths={candidate.path for candidate in listing.candidates},
+                scope_prefix=f"{repo.subpath}/" if repo.subpath else "",
+            )
+        except QdrantError as exc:
+            logger.warning("Stale document cleanup failed for %s: %s", repo.slug, exc)
+
+    return GitHubIngestResponse(
+        repository_url=f"https://github.com/{repo.slug}",
+        owner=repo.owner,
+        repository=repo.repo,
+        ref=listing.ref,
+        commit_sha=listing.commit_sha,
+        files_selected=len(listing.candidates),
+        files_processed=len(documents),
+        files_skipped=len(skipped),
+        files_failed=len(failed),
+        files_excluded=listing.ignored_files,
+        total_chunks=total_chunks,
+        limit_reached=listing.limit_reached,
+        documents=documents,
+        skipped=skipped,
+        failed=failed,
     )

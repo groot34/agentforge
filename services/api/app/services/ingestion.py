@@ -115,6 +115,102 @@ class IngestionService:
         """Delete every chunk of ``document_id``; return the number removed."""
         return await self._store.delete_by_metadata(DOCUMENT_ID_KEY, document_id)
 
+    async def replace_document(
+        self,
+        *,
+        text: str,
+        document_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> IngestionResult:
+        """Ingest ``text`` as ``document_id``, replacing any existing chunks safely.
+
+        A naive ``delete``-then-``ingest`` replacement is not failure-safe: if the
+        embed or store step fails after the delete, the previously valid document
+        is gone and nothing replaces it. Here the existing chunks are snapshotted
+        but left in place until the new content has been written successfully, so
+        a failed update can never destroy the earlier document - :meth:`ingest`
+        rolls back its own partial write and the old chunks remain untouched.
+
+        Args:
+            text: The replacement text.
+            document_id: The document id to (re)write; a fresh id is generated when
+                omitted (in which case there is nothing to replace).
+            metadata: Payload copied onto every chunk.
+
+        Returns:
+            The :class:`IngestionResult` of the new content.
+
+        Raises:
+            ValueError: if ``text`` is empty or whitespace only.
+            OllamaError: if an embedding call fails (the old document is left
+                intact and the partial new write is rolled back).
+            QdrantError: if Qdrant is unreachable or rejects a read/write.
+        """
+        resolved_id = (document_id or "").strip() or str(uuid4())
+        previous_ids = await self._store.list_ids_by_metadata(DOCUMENT_ID_KEY, resolved_id)
+        result = await self.ingest(
+            text=text, document_id=resolved_id, metadata=metadata
+        )
+        superseded = [pid for pid in previous_ids if pid not in set(result.point_ids)]
+        if superseded:
+            await self._store.delete(superseded)
+        return result
+
+    async def prune_stale_documents(
+        self,
+        *,
+        match_key: str,
+        match_value: Any,
+        path_key: str,
+        keep_paths: set[str],
+        scope_prefix: str = "",
+    ) -> int:
+        """Delete a group's documents whose source path is no longer present.
+
+        Latest-state ingestion keeps exactly one document per source path, so a
+        newer snapshot that removes or renames a file would otherwise leave the
+        earlier file's chunks behind as stale, duplicated results. This removes
+        every point whose ``match_key`` equals ``match_value`` and whose
+        ``path_key`` lies under ``scope_prefix`` but is **not** in ``keep_paths``.
+
+        Safety: paths still present are never touched (so a file that failed to
+        re-ingest keeps its previous version), the ``match_key``/``match_value``
+        scope means unrelated groups are never affected, and ``scope_prefix``
+        confines removal to the ingested sub-tree. Only ids that were actually
+        found are deleted, so this is a no-op when everything is current.
+
+        Args:
+            match_key: Payload key selecting the group (e.g. ``repository_url``).
+            match_value: The group's value (e.g. ``https://github.com/o/r``).
+            path_key: Payload key holding the source path (e.g. ``file_path``).
+            keep_paths: The paths still present in the new snapshot.
+            scope_prefix: Optional path prefix limiting which documents are
+                considered (e.g. a repository subpath, ``"src/"``).
+
+        Returns:
+            The number of chunks deleted.
+
+        Raises:
+            QdrantError: if Qdrant is unreachable or rejects a read/write.
+        """
+        points = await self._store.list_by_metadata(match_key, match_value)
+        stale_ids: list[str | int] = []
+        for point in points:
+            payload = point.get("payload") or {}
+            path = payload.get(path_key)
+            if not isinstance(path, str):
+                continue
+            if scope_prefix and not path.startswith(scope_prefix):
+                continue
+            if path not in keep_paths:
+                stale_ids.append(point["id"])
+        if stale_ids:
+            await self._store.delete(stale_ids)
+            logger.info(
+                "Pruned %d stale chunk(s) for %s=%s", len(stale_ids), match_key, match_value
+            )
+        return len(stale_ids)
+
     async def _rollback(self, document_id: str, point_ids: list[str]) -> None:
         """Best-effort removal of chunks written before a mid-ingestion failure."""
         if not point_ids:

@@ -250,7 +250,7 @@ async def validate_url(
     )
 
 
-def _pinned_target(resolved: ResolvedURL) -> tuple[str, str, str | None]:
+def pinned_target(resolved: ResolvedURL) -> tuple[str, str, str | None]:
     """Pin a validated URL to its first validated IP for the actual connection.
 
     Returns ``(connect_url, host_header, sni_hostname)``:
@@ -375,7 +375,7 @@ def decode_body(body: bytes, content_type: str | None) -> str:
 # --- Fetch + size-limited streaming ------------------------------------------
 
 
-async def _read_limited(
+async def read_limited(
     response: httpx.Response,
     *,
     max_bytes: int,
@@ -415,7 +415,7 @@ async def _extract(
             status_code=415,
         )
 
-    body = await _read_limited(response, max_bytes=settings.fetch_max_bytes)
+    body = await read_limited(response, max_bytes=settings.fetch_max_bytes)
     if not body:
         raise FetchError("response body is empty", status_code=422)
 
@@ -440,7 +440,7 @@ async def fetch_text(
     :func:`validate_url` before a request is made. Automatic redirects are
     disabled and the chain is followed manually, bounded by
     ``settings.fetch_max_redirects``. The request is sent to the *validated IP*
-    of each hop (see :func:`_pinned_target`) so the connection cannot be
+    of each hop (see :func:`pinned_target`) so the connection cannot be
     re-resolved to a different address, while the original hostname is kept as
     the ``Host`` header and TLS SNI.
 
@@ -465,7 +465,7 @@ async def fetch_text(
     current = url
     for _ in range(settings.fetch_max_redirects + 1):
         resolved = await validate_url(current, settings=settings, resolver=active_resolver)
-        connect_url, host_header, sni_hostname = _pinned_target(resolved)
+        connect_url, host_header, sni_hostname = pinned_target(resolved)
         request_headers = {**headers, "Host": host_header}
         extensions = {"sni_hostname": sni_hostname} if sni_hostname else None
         try:

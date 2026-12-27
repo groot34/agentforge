@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -105,6 +105,55 @@ class Settings(BaseSettings):
         """Normalised allowlist of accepted fetched content types."""
         return frozenset(
             m.strip().lower() for m in self.fetch_allowed_mime.split(",") if m.strip()
+        )
+
+    # GitHub repository ingestion (Phase 2, Task 013). A repository URL is
+    # untrusted: only ``github.com`` URLs are accepted, only the configured GitHub
+    # hosts (REST API + raw content) are ever contacted, and every contacted
+    # address is validated public by reusing the Task 012 SSRF guard. The file
+    # allowlist, excluded directories and the file-count / per-file / total-size
+    # caps bound how much of a repository is read. ``github_token`` is optional
+    # (public repositories work without one) and held as a secret so it cannot be
+    # logged or echoed; it is only ever sent as an HTTP header, never persisted.
+    github_token: SecretStr | None = None
+    github_api_base: str = "https://api.github.com"
+    github_raw_base: str = "https://raw.githubusercontent.com"
+    github_timeout_seconds: float = Field(default=15.0, gt=0)
+    # Cap on a single GitHub REST API response (e.g. the recursive file tree),
+    # read with the same streaming size guard as URL fetches. The tree of a very
+    # large repository can be several megabytes, so this is larger than a file.
+    github_api_max_bytes: int = Field(default=5_000_000, gt=0)
+    github_max_files: int = Field(default=200, gt=0)
+    github_max_file_bytes: int = Field(default=256_000, gt=0)
+    github_max_total_bytes: int = Field(default=5_000_000, gt=0)
+    github_allowed_extensions: str = (
+        "py,js,ts,tsx,jsx,go,rs,java,cpp,h,md,mdx,json,yaml,yml,toml,sql,sh,html,css"
+    )
+    github_excluded_dirs: str = (
+        ".git,node_modules,vendor,dist,build,target,out,bin,obj,__pycache__,"
+        ".venv,venv,.mypy_cache,.pytest_cache,.ruff_cache,.next,.nuxt,.cache"
+    )
+
+    @model_validator(mode="after")
+    def _validate_github_policy(self) -> "Settings":
+        if not self.github_allowed_extension_set:
+            raise ValueError("github_allowed_extensions must list at least one extension")
+        return self
+
+    @property
+    def github_allowed_extension_set(self) -> frozenset[str]:
+        """Normalised allowlist of accepted file extensions (no leading dot)."""
+        return frozenset(
+            e.strip().lstrip(".").lower()
+            for e in self.github_allowed_extensions.split(",")
+            if e.strip()
+        )
+
+    @property
+    def github_excluded_dir_set(self) -> frozenset[str]:
+        """Normalised set of directory names excluded from repository ingestion."""
+        return frozenset(
+            d.strip() for d in self.github_excluded_dirs.split(",") if d.strip()
         )
 
     # Retrieval-Augmented Generation (Task 010). `rag_top_k` chunk neighbours are

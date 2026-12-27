@@ -278,6 +278,53 @@ class QdrantClient:
         )
         self._ensure_ok(resp, "delete_by_filter")
 
+    async def scroll(
+        self, *, key: str, value: Any, page_size: int = 256
+    ) -> list[dict[str, Any]]:
+        """Return raw points (``{id, payload}``) whose payload ``key`` equals ``value``.
+
+        Uses Qdrant's scroll API and follows ``next_page_offset`` so all matching
+        points are returned regardless of how many exist. Payloads are included
+        (vectors are not), so callers can inspect a field such as ``file_path`` to
+        find stored documents that are no longer part of their source.
+        """
+        if page_size < 1:
+            raise ValueError("page_size must be >= 1")
+        points_out: list[dict[str, Any]] = []
+        offset: Any = None
+        while True:
+            body: dict[str, Any] = {
+                "filter": match_filter(key, value),
+                "limit": page_size,
+                "with_payload": True,
+                "with_vector": False,
+            }
+            if offset is not None:
+                body["offset"] = offset
+            resp = await self._send(
+                "POST", f"/collections/{self._collection}/points/scroll", json=body
+            )
+            self._ensure_ok(resp, "scroll")
+            data = self._parse_json(resp, "scroll")
+            result = data.get("result") or {}
+            points = result.get("points") or []
+            points_out.extend(points)
+            offset = result.get("next_page_offset")
+            if offset is None or not points:
+                break
+        return points_out
+
+    async def scroll_ids(
+        self, *, key: str, value: Any, page_size: int = 256
+    ) -> list[str | int]:
+        """Return the ids of every point whose payload ``key`` equals ``value``.
+
+        Thin wrapper over :meth:`scroll`, used to snapshot a document's superseded
+        points before a replacement.
+        """
+        points = await self.scroll(key=key, value=value, page_size=page_size)
+        return [point["id"] for point in points]
+
     async def is_ready(self) -> bool:
         """Return True when Qdrant answers its readiness probe."""
         try:

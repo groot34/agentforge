@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 from app.clients import create_fetch_client, create_http_client, create_qdrant_client
 from app.config import get_settings
 from app.routers import chat, documents, health, vector
+from app.services.github_fetch import GitHubError
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantClient, QdrantError
 from app.services.uploads import UploadError
@@ -106,6 +107,10 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(FetchError)
     async def _fetch_error_handler(_: Request, exc: FetchError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+    @app.exception_handler(GitHubError)
+    async def _github_error_handler(_: Request, exc: GitHubError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
     app.include_router(health.router)
