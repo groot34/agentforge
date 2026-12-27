@@ -999,4 +999,73 @@ count for `agentforge_chunks` was captured (all 8 pre-cleanup points matched the
 
 ---
 
+## Task 016 — Commit and push
+
+**Date:** 2026-12-27
+**Work completed:** Safe review and publication of Task 016 after the owner's explicit approval. Inspected
+git (`status --short`, branch, `log`, `diff --stat`, `diff --check`) — branch `main`, HEAD `0e11be9`, only
+the Task 016 frontend + doc changes present, nothing staged. Reviewed the diff for secrets, generated
+files and unrelated changes; all documented test results were accurate and browser testing was not falsely
+claimed. Staged **only** the exact Task 016 files (never `git add .`/`-A`) and created **two** commits:
+`feat(web): add document ingestion and job tracking` and `docs: record Task 016 integration review`, keeping
+source and documentation in their respective commits. Pushed `main` to `origin` as a **fast-forward**
+(`0e11be9..603b0f9`, no force, no rebase).
+**Files created/modified:** none by this task (publication only).
+**Commands executed:** `git status --short`; `git branch --show-current`; `git log --oneline`; `git diff`;
+`git diff --stat`; `git diff --check`; `git add <files>`; `git commit`; `git push`; `git rev-parse`;
+`git status --short` (post-commit verification).
+**Tests and results:** no tests run (publication task; the Task 016 test results were already recorded).
+Both commits created as specified; push reported `0e11be9..603b0f9  main -> main`. Verified local `main` ==
+`origin/main` == `603b0f9d53d2b08e3d3a264d5a1f8f5cad5c9dd0`; final `git status --short` empty (**working tree
+clean**). Secret scan over the change set hit only benign npm names in `package-lock.json`.
+**Problems:** none.
+**Git commit:** `898263b` (`feat(web): add document ingestion and job tracking`) + `603b0f9`
+(`docs: record Task 016 integration review`) — **pushed** to `origin/main`.
+
+---
+
+## Task 017 — Search / Ask UI
+
+**Date:** 2026-12-27
+**Work completed:** Completed the frontend product loop by adding a **Search / Ask** surface that uses the
+existing RAG backend (no backend change). Extended the shared typed client `apps/web/lib/api.ts` with a
+`POST /chat/ask` wrapper — `ask(question, signal?)` returning a typed `AskResponse`, with `AnswerSource`
+mirroring the backend `SourceModel` (document id, chunk index, score, point id, metadata) and a long 120 s
+timeout (`ASK_TIMEOUT_MS`) because RAG generation runs the local chat model on CPU — reusing the existing
+`request<T>` helper (base URL, error normalisation, transport/timeout handling), so no fetch logic is
+duplicated and no validation error needs special-casing. Created `apps/web/components/ask-form.tsx`: a
+question textarea + submit with empty-question validation, a loading/disabled submit state, inline error
+display, the grounded **answer** with its `model`, and a **Sources** list rendering each citation
+(`[n]`, `document_id`, `chunk`, `score` via `score.toFixed(4)`, `point_id`, and a `<dl>` of primitive
+metadata values only). When `sources` is empty it shows the honest "no relevant sources" message instead of
+inventing citations; all backend content is rendered as text (`whitespace-pre-wrap`), never as markup.
+Aborts the in-flight request on unmount and on resubmit via a `useRef<AbortController>` so a stale answer
+cannot overwrite a newer one, and a `reset()` ("Ask another question") clears state. Composed the section
+into `apps/web/app/page.tsx` between the ingestion section and the features grid.
+**Files created:** `apps/web/components/ask-form.tsx`.
+**Files modified:** `apps/web/lib/api.ts` (types `AnswerSource`/`AskResponse`, `ask()`, `ASK_TIMEOUT_MS`,
+header comment), `apps/web/app/page.tsx` (Ask section + background alternation), `README.md`,
+`docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `npm run lint`; `npx tsc --noEmit`; `npm run build`; live run of the compiled
+`api.ts` under Node against the API on `127.0.0.1:8001`.
+**Tests and results:** `npm run lint` → **clean**; `npx tsc --noEmit` → **clean**; `npm run build` →
+**succeeded** (Next.js 16.5.1 Turbopack; `/` prerendered static). **Live integration (real `ask()`):** the
+`ask()` function (compiled from the real `api.ts` to a temp dir outside the repo, driven by a Node script
+with only `NEXT_PUBLIC_API_URL` overridden) — no-context question → empty `sources` + the fixed
+insufficient-context message (model not called); after ingesting a fixture, a relevant question →
+answer `"The AgentForge portal access code is NIMBUS-7731."` with 1 source (`chunk_index=0`,
+`score=0.69204724`, `metadata={}`); whitespace-only question → `ApiError status=422` "String should have at
+least 1 character"; unreachable base URL → `ApiError status=0` "Could not reach the backend...". Raw HTTP:
+`/health` → 200, `/health/ready` → 200 with `ollama`/`qdrant`/`redis` all `ok`. Cleanup: test doc deleted
+(`{"deleted":1}`) and `agentforge_chunks` back to **0 points**; temp API on `:8001` stopped, temp files
+removed; `sentinel` on `:8000` untouched. **No frontend test framework exists**, so no automated frontend
+tests were added; the interaction logic is covered by inspection + the live run. No backend code changed, so
+`pytest`/`ruff` were not re-run (unchanged from Task 015's **323 passed, 0 skipped**).
+**Problems:** none blocking. The standalone `tsc` compile of `api.ts` reports two known artefact-only errors
+(`process`/`AbortSignal.any` under the minimal `--lib` set); the app's own `npm run build` type-check is
+clean.
+**Git commit:** none — no commit and no push (owner review pending). Remote HEAD remains `603b0f9`.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

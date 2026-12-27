@@ -1,90 +1,77 @@
-# Next Task — Task 017: Search / Ask UI surface (proposed)
+# Next Task — Task 018: proposed (awaiting owner approval)
 
-**Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
+**Status:** No task is approved to execute right now. The candidates below are **proposals only** and
+require explicit owner approval before any work begins.
 
-**Task 016** (frontend ingestion + job-status UI: a typed API client `apps/web/lib/api.ts`, a 2 s
-job-polling hook `apps/web/lib/use-job-poll.ts`, an ingestion form and a job-status panel composed into
-`apps/web/app/page.tsx`) is **implemented, checked** (`npm run lint` + `npx tsc --noEmit` clean,
-`npm run build` succeeded) and **verified live** (a final reliability review exercised all four sources and
-the job polling end to end against the real API on `127.0.0.1:8001`; contracts matched, no frontend defect
-found), but is **uncommitted** — owner review pending. Task 016 deliberately left out its *optional* item
-(the search/ask surface) to stay focused; that is what this task proposes.
+**Task 017** (Search / Ask UI: an `ask()` call added to the shared client `apps/web/lib/api.ts`, a
+`components/ask-form.tsx` surface, composed into `apps/web/app/page.tsx`) is **implemented, checked**
+(`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (the real
+`ask()` driven against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path,
+`422` validation and network-failure paths; test vectors cleaned up to 0 points), but is **uncommitted** —
+owner review pending. No backend behaviour changed for Task 017.
 
-Task 015 (asynchronous ingestion via an ARQ/Redis job queue) is complete, reviewed and **verified live**
-(323 passed, 0 skipped + a real end-to-end job) and **published** (`17e985a` feature + `3036cdf` docs).
-Task 014 (Qdrant readiness integrated into `/health/ready`) is likewise complete, verified live
-(289 passed, 0 skipped) and **published** (`d563635` + `13a7709`).
+**Task 016** (frontend ingestion + job-status UI) is committed and pushed (`898263b` feature + `603b0f9`
+docs). **Task 015** (asynchronous ingestion via an ARQ/Redis job queue) is complete, reviewed, **verified
+live** (323 passed, 0 skipped + a real end-to-end job) and **published** (`17e985a` + `3036cdf`). Task 014
+(Qdrant readiness) is likewise complete, verified live and **published** (`d563635` + `13a7709`).
 
 ---
 
-## 1. Objective
+## Recall — what the owner must decide
 
-Complete the frontend product loop: the Task 016 UI can **add** knowledge but cannot yet **use** it.
-Add a minimal **Ask** surface that posts a question to the existing `POST /chat/ask` and renders the
-grounded answer plus its cited sources — so the RAG loop built in Task 010 becomes usable from the UI,
-not just from `curl`.
+1. **Commit / publish Task 017.** The working tree holds the Task 017 frontend changes (client `ask()`,
+   `ask-form.tsx`, `page.tsx`) plus documentation. Review and, if approved, commit + push it (usually as
+   one `feat(web): …` commit + one `docs: …` commit).
+2. **Approve the next task.** Pick one of the candidates below (or a different task).
 
-The existing frontend is a landing page (with a Task 016 ingestion section); this task **extends** it,
-it does not rewrite it.
+---
 
-## 2. Background
+## Candidate A — (recommended) Postgres metadata layer
 
-- `POST /chat/ask` already exists (Task 010): a validated request returns a grounded `answer` plus
-  `sources` (retrieved chunks: document id, chunk index, score, point id, metadata). No backend change is
-  required for the happy path.
-- The Task 016 API client (`apps/web/lib/api.ts`) already owns the base URL, error normalisation and
-  timeout handling; the new call should **reuse** it, not duplicate it.
-- `AGENTS.md` §9: no frontend dependency without justification; prefer plain Tailwind; no paid services.
+**Objective:** introduce the first PostgreSQL client and persist a durable **source / document / job
+catalogue** so knowledge and job history survive a Redis flush (job status currently lives only in Redis
+and expires after `JOB_RESULT_RETENTION_SECONDS`).
 
-## 3. Exact scope (proposed)
+- Backend-only. Adds the `postgres`/`asyncpg` client (or `psycopg`) to the lifespan next to the existing
+  HTTP/Qdrant/Redis clients; a `Settings.database_url` already exists (unused).
+- A new dependency is required and must be justified in `docs/DECISIONS.md` and approved first.
+- Extends the ingestion services to record documents/jobs; adds list/read endpoints; the frontend gains a
+  small sources/jobs view.
+- **Why first:** it is the missing Phase 2 infrastructure piece (`AGENTS.md` §2 lists Postgres as planned),
+  `/health/ready` still lacks a Postgres check, and it unblocks a source catalogue and durable job history.
 
-1. An **Ask form**: a question input that calls `POST /chat/ask` (via `lib/api.ts`), with a loading state,
-   client-side validation (non-empty, optional `document_id` filter) and inline error/success feedback.
-2. A **results** view: render the grounded answer as text and list the cited sources (document id,
-   chunk index, score) so the answer is auditable; show the fixed no-context case honestly.
-3. Reuse the Task 016 patterns: shared error display, no duplicated fetch logic, and `AbortController`
-   cancellation on unmount / resubmit.
-4. Keep TypeScript strict; keep the dependency surface minimal.
+## Candidate B — Hybrid / keyword retrieval + reranking
 
-**Explicitly out of scope:** streaming answers, chat history / multi-turn, reranking or hybrid retrieval,
-a source catalogue/database, authentication, and any new backend endpoint or model.
+**Objective:** improve `/chat/ask` answer quality for the existing loop — add a keyword/BM25-style leg and
+a reranker over the current dense-only retrieval; no new infrastructure, backend-only. Additive to the
+Task 010 RAG service, with new tests and a live re-check.
 
-## 4. Files likely to be modified / created
+## Candidate C — Async ingestion for text + upload
 
-- `apps/web/lib/api.ts` — add `ask(question, documentId?, signal?)` typing the `/chat/ask` response.
-- `apps/web/components/` — a new `ask-form.tsx` (and a small results/answer component if warranted).
-- `apps/web/app/page.tsx` — compose the new section.
-- `README.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`
-  and a `docs/TASK_017_REPORT.md` if the owner asks for one.
+**Objective:** extend the Task 015 job queue to the two remaining sources (currently synchronous). Note the
+deliberate constraint that uploaded bytes / raw text are kept **out** of Redis (so job args stay small) —
+this task must respect or revisit that decision explicitly.
 
-## 5. Acceptance criteria (proposed)
+## Candidate D — Frontend polish / filters on the Ask surface
 
-- A user can type a question and see the grounded answer plus its cited sources (or the honest no-context
-  response). Errors and validation failures are shown clearly, not swallowed.
-- `npm run lint` and `npx tsc --noEmit` are clean in `apps/web`; the backend `pytest` + `ruff` stay green
-  (no backend behaviour change).
-- No new dependency without justification; no paid service; no secret in the client.
+**Objective:** extend the Task 017 Ask UI (e.g. an optional `document_id` filter or a `top_k` control, a
+sources list, request history) — small, frontend-only, still no new dependency. Lower value than A–C.
 
-## 6. Testing requirements
+---
 
-- Frontend: `npm run lint` + `npx tsc --noEmit` must pass. Add component/unit tests only if the existing
-  frontend has a test setup; do not introduce a test framework silently (that is a new dependency and
-  needs approval).
-- Manual verification against the running backend (API + Qdrant + Ollama, with at least one document
-  ingested) is expected; record the **real** observed output. Never fabricate results.
+## Common acceptance criteria (any candidate)
 
-## 7. Dependencies & blockers
+- `AGENTS.md` rules hold: no unnecessary dependency, no paid service, no secret in the client, no model
+  download, no LangChain/LangGraph yet.
+- Backend changes keep `pytest` + `ruff` green; frontend changes keep `npm run lint` + `npx tsc --noEmit`
+  clean (and `npm run build` succeeding). **Never fabricate test results.**
+- Live verification recorded with real observed output; anything not run is marked *unverified*.
+- Handover docs (`PROJECT_STATE.md`, `WORK_LOG.md`, `NEXT_TASK.md`, `AGENT_HANDOFF.md`, `README.md`
+  where appropriate, `DECISIONS.md` if a decision was made) updated to reflect the **actual** state.
 
-- **Blocked on:** owner approval. Also recommends the owner first **commit / review Task 016** so the
-  working tree is clean again before Task 017 starts.
-- A live Ask check requires the running stack (API, Qdrant, Ollama) and an already-ingested document; the
-  build and type checks need no services.
+## Dependencies & blockers
 
-## 8. Alternatives (if the owner prefers a different order)
-
-- **(a) Postgres metadata layer** — persist a source / document / job catalogue in PostgreSQL (the client
-  still does not exist) so job history and sources survive a Redis flush; a larger, backend-heavy task.
-- **(b) Hybrid / keyword retrieval + reranking** — improve RAG answer quality for the existing
-  `/chat/ask` loop; no new infrastructure, backend-only.
-- **(c) Async ingestion for text + upload** — extend the Task 015 job queue to the remaining two sources
-  (currently synchronous); backend-only, but expands what the Task 016 UI must poll.
+- **Blocked on:** owner approval (of both the Task 017 commit and the next task).
+- A live check needs the running stack (API + Qdrant + Ollama, plus a worker + Redis for job paths); the
+  build/type checks need no services.
+- Candidate A additionally needs an approved new dependency before it can start.

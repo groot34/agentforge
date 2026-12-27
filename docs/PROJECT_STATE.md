@@ -1,13 +1,14 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 016 **final reliability + live-integration review** — the four frontend
-sources and the job-polling path were exercised end to end against the real backend (API on
-`127.0.0.1:8001`, ARQ worker, Redis + Qdrant + Ollama) by calling the **actual** `apps/web/lib/api.ts`
-functions: text ingest, file upload, URL job, GitHub job, and `404`/`422` error parsing all verified live;
-**no frontend defect found**; `npm run lint` + `npx tsc --noEmit` clean and `npm run build` succeeded.
-Task 016 remains **not committed** — owner review pending. Last published state is Task 015:
-`17e985a` feature + `3036cdf` + `0e11be9` docs, remote HEAD `0e11be9`.)
+**Last updated:** 2026-12-27 (Task 017 **Search / Ask UI** — the frontend can now ask a natural-language
+question and render the grounded answer plus the citations it was built from, calling the existing
+`POST /chat/ask` through the shared client; implemented as `apps/web/components/ask-form.tsx` plus an
+`ask()` in `apps/web/lib/api.ts`, checked by `npm run lint` + `npx tsc --noEmit` + `npm run build`, and
+**verified live** against the real backend on `127.0.0.1:8001` (relevant-context answer + citation,
+no-context path, `422` validation and network-failure paths; test vectors cleaned up to 0 points).
+Task 016 is **committed and pushed** (`898263b` feature + `603b0f9` docs); Task 017 is **not committed** —
+owner review pending. Remote HEAD is `603b0f9`.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -56,7 +57,13 @@ Task 016 **final reliability + live-integration review** (same day) then exercis
 polling path end to end against the real backend (API on `127.0.0.1:8001` + a real ARQ worker + Redis/
 Qdrant/Ollama) by calling the real `apps/web/lib/api.ts` functions; every request/response contract matched
 the backend exactly, **no frontend defect was found**, and the test documents/vectors were removed
-afterwards (collection returned to 0 points). No backend behaviour changed.
+afterwards (collection returned to 0 points). No backend behaviour changed. **Task 017** completes the
+frontend product loop: a **Search / Ask** section (`apps/web/components/ask-form.tsx`) lets a user ask a
+natural-language question, posts it to the existing `POST /chat/ask` through the shared client (`ask()` in
+`apps/web/lib/api.ts`), and renders the grounded answer plus the citations (document id, chunk index,
+score, point id, metadata) it was built from — with empty-question validation, a loading/disabled state,
+an honest no-context message, clear error handling and request cancellation so a stale answer cannot
+overwrite a newer one. No backend behaviour changed for Task 017 either.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -102,9 +109,10 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Redis/ARQ pool (`app/clients.py`): `build_redis_settings`, `create_redis_pool`, `get_redis_pool` | Implemented, **Verified live** (Task 015) |
 | Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
-| Frontend | Typed backend API client (`apps/web/lib/api.ts`): sync + async endpoints, error normalisation, timeouts | Implemented, Tested (typecheck + build) + **Verified live** (Task 016 review — all five calls run against the real API) |
+| Frontend | Typed backend API client (`apps/web/lib/api.ts`): sync + async endpoints incl. `POST /chat/ask`, error normalisation, timeouts | Implemented, Tested (typecheck + build) + **Verified live** (Task 016 review — all five Task 016 calls; Task 017 — the `ask()` call) |
 | Frontend | Ingestion form (URL / GitHub / File / Paste text) with validation + inline feedback (`components/ingest-form.tsx`) | Implemented, **Verified live** (Task 016 review — text + upload 201, URL + GitHub 202 → job complete) |
 | Frontend | Job-status panel + polling hook (`components/job-status.tsx`, `lib/use-job-poll.ts`): poll to terminal, no overlap, stop on unmount, 404/expired + network errors | Implemented, **Verified live** (Task 016 review — a real job polled to terminal; 404/422 error body parsing verified). No automated frontend test (no framework) |
+| Frontend | Search / Ask surface (`components/ask-form.tsx`): question → `POST /chat/ask`, loading/disabled submit, grounded answer + citations (document id, chunk index, score, point id, metadata), honest no-context message, inline errors, request cancellation | Implemented, **Verified live** (Task 017 — relevant-context answer + citation, no-context path, `422` validation, network-failure `status 0`). No automated frontend test (no framework) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
 | Infra | Qdrant 768-dim cosine collection (create/insert/search) | Verified live (Task 005 REST; Task 008A through the app) |
 | Infra | Collection bootstrap on startup (768 dims, Cosine, idempotent) | Implemented; **Verified live** (Task 008A created `agentforge_chunks` 768/Cosine); best-effort when Qdrant is down |
@@ -119,13 +127,14 @@ AgentForge/
 ├── .env.example
 ├── apps/
 │   └── web/                      # Next.js 16.5.1 (App Router), React 19, TS, Tailwind v4
-│       ├── app/                  # layout.tsx, page.tsx (landing + ingestion section), globals.css
+│       ├── app/                  # layout.tsx, page.tsx (landing + ingestion + ask sections), globals.css
 │       ├── components/
 │       │   ├── backend-status.tsx  # /health indicator (imports API_URL from lib/api)
 │       │   ├── ingest-form.tsx     # four-method ingestion form (Task 016)
-│       │   └── job-status.tsx      # job-status panel (Task 016)
+│       │   ├── job-status.tsx      # job-status panel (Task 016)
+│       │   └── ask-form.tsx        # ask + citation surface (Task 017)
 │       ├── lib/
-│       │   ├── api.ts              # typed backend API client (Task 016)
+│       │   ├── api.ts              # typed backend API client (Task 016; +ask() Task 017)
 │       │   └── use-job-poll.ts     # 2 s job-polling hook (Task 016)
 │       ├── next.config.ts, tsconfig.json, eslint.config.mjs, package.json, package-lock.json
 │       ├── AGENTS.md             # auto-generated Next.js note
@@ -236,6 +245,57 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live integration — Task 017, 2026-12-27 (API on :8001, Redis/Qdrant/Ollama up)
+
+The **real** `apps/web/lib/api.ts` `ask()` function was exercised against a live AgentForge backend to
+verify the Search / Ask surface end to end. Host port 8000 is owned by the unrelated `sentinel` service
+(left untouched), so the API was started on `127.0.0.1:8001` (uvicorn); Redis, Qdrant and Ollama were
+already up. `api.ts` was compiled with `tsc` into a temporary directory **outside the repo** and driven by
+a Node script with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8001` — the module under test is the real one;
+only the base URL was overridden (no committed config, no secret). The compiler reported only the two
+known standalone-compile artefacts (`TS2580` for `process`, `TS2339` for `AbortSignal.any` — both from the
+minimal `--lib es2022,dom` type set; the app's own `npm run build` type-check is clean) and still emitted a
+runnable module. Observed results:
+
+```
+/health        -> {"status":"ok"}
+/health/ready  -> {"status":"ready","checks":{"ollama":"ok","qdrant":"ok","redis":"ok"}}
+collection points_count (baseline) -> 0
+
+ask(no-context question) -> sources = [] , answer = the fixed insufficient-context message
+                            ("I don't have enough information to answer that: no relevant context
+                             was found in the knowledge base."), model not called
+
+ingestText(fixture containing "NIMBUS-7731") -> {"document_id":"<test-id>","chunks":1,...}
+ask(relevant question)   -> answer = "The AgentForge portal access code is NIMBUS-7731."
+                            sources = 1 ; source[0]: chunk_index=0, score=0.69204724, metadata={}
+
+ask("   ")               -> ApiError? true  status= 422  msg= String should have at least 1 character
+ask (base URL http://127.0.0.1:8009) -> ApiError? true  status= 0
+                            msg= Could not reach the backend. Is it running and reachable?
+
+cleanup: DELETE /documents/<test-id> -> 200 {"deleted":1} ; collection points_count -> 0
+```
+
+- **Relevant-context path** — a question whose answer was in an ingested fixture returned the grounded
+  answer with its citation (one source, `chunk_index=0`, `score=0.69204724`, empty metadata — plain-text
+  ingestion carries no extra metadata), matching the backend `AskResponse`/`SourceModel` contract exactly.
+- **No-context path** — asking against an empty (or unrelated) knowledge base returned the backend's fixed
+  `NO_CONTEXT_ANSWER` with an **empty** `sources` list; the UI renders its honest "no relevant sources"
+  message for that case rather than inventing citations. The model is not called for this path.
+- **Validation** — a whitespace-only question is rejected by the backend as `422` (FastAPI `detail` list);
+  `readErrorMessage` normalises it to `String should have at least 1 character`.
+- **Network failure** — pointing the client at an unreachable base URL produced `ApiError` with `status 0`
+  and the transport message `Could not reach the backend. Is it running and reachable?`.
+- **Cleanup** — the test document was deleted (`DELETE /documents/<test-id>` → `{"deleted":1}`) and
+  `agentforge_chunks` returned to **0 points** (the pre-test baseline was also 0). The temporary API on
+  `:8001` was stopped (port released), the temp build files/dir were deleted, and `sentinel` on `:8000`
+  was never touched.
+- **Honesty note:** the layer below (RAG retrieval/generation + `POST /chat/ask` status codes) is already
+  covered by the backend's live `test_rag_live.py`/`test_chat_api.py`; this Task 017 run verifies the
+  **frontend client + UI flow** against the real backend, not new backend behaviour (no backend code was
+  changed for Task 017).
 
 ### Live integration + reliability review — Task 016, 2026-12-27 (API on :8001, worker, Redis/Qdrant/Ollama up)
 
@@ -692,13 +752,20 @@ Qdrant round-trip.
 - Chat was validated with a short prompt only; long-context and streaming behaviour are untested.
 - The chunker packs words (whitespace-delimited); very long single tokens are kept whole rather than
   split, so an over-long unbroken token can exceed `CHUNK_SIZE`.
-- **The frontend has no automated test** — Task 016 was checked by lint, type-check and a production build,
-  then **verified live** (Task 016 review: text/upload/URL/GitHub + job polling against the real API on
-  `127.0.0.1:8001`). Job polling is a 2 s `setTimeout` loop that stops on a terminal state, a 404 (expired),
-  a network error or unmount; because the repo has **no frontend test framework**, that behaviour is covered
-  by inspection and the live run, **not** by an automated test. The UI offers four sources (paste text,
-  file upload, URL, GitHub) but covers **only** the endpoints that already exist — no source catalogue,
-  no job history/cancellation, no streaming answers, and no client-side persistence.
+- **The frontend has no automated test** — Tasks 016 and 017 were checked by lint, type-check and a
+  production build, then **verified live** (Task 016 review: text/upload/URL/GitHub + job polling against
+  the real API on `127.0.0.1:8001`; Task 017: the `ask()` call — relevant-context answer + citation,
+  no-context path, `422` and network-failure paths). Because the repo has **no frontend test framework**,
+  the interaction logic is covered by inspection and the live runs, **not** by an automated test. The UI
+  offers ingestion for four sources plus a Search / Ask surface, but covers **only** the endpoints that
+  already exist — no source catalogue, no job history/cancellation, no streaming answers, no chat
+  history/multi-turn, no client-side persistence and no `document_id`/`top_k` filter control in the Ask
+  form.
+- **The Ask UI renders whole-chunk citations** — the sources list shows exactly what `POST /chat/ask`
+  returns (document id, chunk index, score, point id, primitive metadata); the UI never invents or edits a
+  citation. A source whose `document_id`/`chunk_index` is `null` is shown as `—` (not fabricated), and
+  non-primitive metadata values are omitted. The Ask form sends no optional `top_k`/`document_id` filter
+  (the backend defaults are used). Like the rest of the frontend, it has no automated test.
 - **`DELETE /documents/{document_id}` cannot address an id containing `/`** — a GitHub file id
   (`github:<owner>/<repo>:<path>`) contains a slash, so the path route 404s; deleting such a document
   requires removing its points directly (as was done for the review's test data). The Task 016 frontend
@@ -710,13 +777,18 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 016** (frontend ingestion + job-status UI: a typed API client
-`apps/web/lib/api.ts`, a job-polling hook `apps/web/lib/use-job-poll.ts`, an ingestion form
-`apps/web/components/ingest-form.tsx` and a job-status panel `apps/web/components/job-status.tsx`,
-composed into `apps/web/app/page.tsx`) is implemented, checked (`npm run lint` + `npx tsc --noEmit` clean,
-`npm run build` succeeded) and **verified live** (Task 016 review — all four sources + job polling exercised
-end to end against the real API on `127.0.0.1:8001`; every contract matched, **no frontend defect found**),
-but **not committed** — owner review pending. **Task 015** (asynchronous ingestion via ARQ/Redis: a dedicated worker `app/worker.py`, the
+None blocking. **Task 017** (Search / Ask UI: the `ask()` client call in `apps/web/lib/api.ts`, the
+`components/ask-form.tsx` surface and the `apps/web/app/page.tsx` composition) is implemented, checked
+(`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (the real
+`ask()` driven against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path,
+`422` validation and network-failure paths), but **not committed** — owner review pending. **Task 016**
+(frontend ingestion + job-status UI: a typed API client `apps/web/lib/api.ts`, a job-polling hook
+`apps/web/lib/use-job-poll.ts`, an ingestion form `apps/web/components/ingest-form.tsx` and a job-status
+panel `apps/web/components/job-status.tsx`, composed into `apps/web/app/page.tsx`) is implemented, checked
+(`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (Task 016
+review — all four sources + job polling exercised end to end against the real API on `127.0.0.1:8001`; every
+contract matched, **no frontend defect found**), and is now **committed and pushed** (`898263b` feature +
+`603b0f9` docs; remote HEAD `603b0f9`). **Task 015** (asynchronous ingestion via ARQ/Redis: a dedicated worker `app/worker.py`, the
 shared `app/services/ingest_tasks.py` composition, the `/jobs/*` submit + status endpoints
 (`app/services/queue.py`, `app/routers/jobs.py`), a Redis readiness check, the deterministic dedupe job id
 and the `arq`+`redis` dependency; code + tests + docs, plus the Windows `localhost`→`127.0.0.1` Redis
@@ -772,11 +844,21 @@ approved) still occupies disk but was not touched.
   `npm run lint` + `npx tsc --noEmit` + `npm run build`, and **end to end against the real backend** (Task
   016 review — text/upload 201, URL/GitHub 202 → job `complete`, 404/422 error-body parsing); there is
   **no** automated frontend test (no framework in the repo).
+- **Implemented + verified live (frontend, Task 017):** the Search / Ask surface. The shared client gains
+  `ask(question, signal?)` (typed `AskResponse`/`AnswerSource`, `POST /chat/ask`, a long 120 s budget for
+  local CPU generation), and `components/ask-form.tsx` turns a natural-language question into a grounded
+  answer plus its citations (document id, chunk index, score, point id, primitive metadata), with
+  empty-question validation, a loading/disabled submit, an honest no-context message, inline errors and
+  `AbortController` cancellation (a stale answer can never overwrite a newer one). Verified by
+  `npm run lint` + `npx tsc --noEmit` + `npm run build`, and **against the real backend** (the real `ask()`
+  run against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path, `422`
+  validation, network-failure `status 0`); no backend behaviour changed and there is still **no** automated
+  frontend test.
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
 - **Not implemented:** multi-page crawling, PDF/DOCX ingestion, reranking / hybrid retrieval, streaming
-  answers, the Postgres client, agents, job cancellation/progress, and async ingestion for text/upload
-  (only URL and GitHub are queued).
+  answers, the Postgres client, agents, job cancellation/progress, chat history/multi-turn, and async
+  ingestion for text/upload (only URL and GitHub are queued).
 
 ## 11. Git & remote status
 
@@ -801,9 +883,11 @@ approved) still occupies disk but was not touched.
 | Jobs commit | `17e985a` (`feat(api): add asynchronous ingestion jobs`) |
 | Jobs docs commit | `3036cdf` (`docs: record Task 015 reliability review`) |
 | Jobs publication commit | `0e11be9` (`docs: record Task 015 publication state`) |
+| Frontend ingestion commit | `898263b` (`feat(web): add document ingestion and job tracking`) |
+| Frontend ingestion docs commit | `603b0f9` (`docs: record Task 016 integration review`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `0e11be9` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **dirty** — Task 016 frontend changes are implemented but **uncommitted** (owner review pending) |
+| Remote HEAD | `603b0f9` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **dirty** — Task 017 changes (`apps/web/lib/api.ts`, `apps/web/components/ask-form.tsx`, `apps/web/app/page.tsx` and these docs) are implemented but **uncommitted** (owner review pending) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -820,6 +904,9 @@ ingestion + job-status UI — `apps/web/lib/api.ts`, `apps/web/lib/use-job-poll.
 `apps/web/components/ingest-form.tsx`, `apps/web/components/job-status.tsx`, plus edits to
 `apps/web/app/page.tsx`, `apps/web/components/backend-status.tsx` and `README.md`) is implemented, checked
 (lint + type-check + build clean) and **verified live** (Task 016 review — all four sources + job polling
-exercised against the real API on `127.0.0.1:8001`), but is still **uncommitted**. Remote HEAD is
-`0e11be9`; local `main` is **in sync** with `origin/main`, and the working tree holds the **uncommitted**
-Task 016 frontend changes.
+exercised against the real API on `127.0.0.1:8001`), and is now **committed and pushed** (`898263b` feature
++ `603b0f9` docs). **Task 017** (Search / Ask UI — the `ask()` client call in `apps/web/lib/api.ts`, the
+`apps/web/components/ask-form.tsx` surface, plus the `apps/web/app/page.tsx` composition and docs) is
+implemented, checked (lint + type-check + build clean) and **verified live** (the real `ask()` run against
+the API on `127.0.0.1:8001`), but is still **uncommitted**. Remote HEAD is `603b0f9`; local `main` is
+**in sync** with `origin/main`, and the working tree holds the **uncommitted** Task 017 frontend changes.

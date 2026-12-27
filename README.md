@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. Task 015 makes ingestion **asynchronous**: a dedicated ARQ worker on the existing Redis queues URL and GitHub-repository ingestion jobs (`POST /jobs/ingest/url`, `POST /jobs/ingest/github` → `202` + a job id) and a status endpoint (`GET /jobs/{job_id}`) reports `queued`/`running`/`complete`/`failed` without holding the HTTP request open; the existing synchronous `/documents/*` endpoints are unchanged and reused by the worker. Task 016 gives the backend a first product surface in the frontend: the Next.js app can ingest a URL, a GitHub repository, an uploaded file or pasted text and follow the queued URL/GitHub jobs live, through one typed API client (`apps/web/lib/api.ts`) and a polling job-status panel. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. Task 015 makes ingestion **asynchronous**: a dedicated ARQ worker on the existing Redis queues URL and GitHub-repository ingestion jobs (`POST /jobs/ingest/url`, `POST /jobs/ingest/github` → `202` + a job id) and a status endpoint (`GET /jobs/{job_id}`) reports `queued`/`running`/`complete`/`failed` without holding the HTTP request open; the existing synchronous `/documents/*` endpoints are unchanged and reused by the worker. Task 016 gives the backend a first product surface in the frontend: the Next.js app can ingest a URL, a GitHub repository, an uploaded file or pasted text and follow the queued URL/GitHub jobs live, through one typed API client (`apps/web/lib/api.ts`) and a polling job-status panel. Task 017 adds the **Ask** surface on top of the RAG backend: a question is sent to `POST /chat/ask` through the same client and the page shows the grounded answer plus the citations it was built from (document id, chunk index, score, point id, metadata), reports the honest "no relevant context" case, and cancels a stale request. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -36,8 +36,8 @@ Hardware reference (dev machine): i5-10300H, 16 GB RAM, GTX 1650 4 GB VRAM. Mode
 AgentForge/
 ├── apps/
 │   └── web/               # Next.js 16 + TypeScript + Tailwind v4 frontend
-│       ├── app/           # page.tsx (landing + ingestion UI), layout.tsx, globals.css
-│       ├── components/    # backend-status, ingest-form, job-status
+│       ├── app/           # page.tsx (landing + ingestion + ask UI), layout.tsx, globals.css
+│       ├── components/    # backend-status, ingest-form, job-status, ask-form
 │       └── lib/           # api.ts (typed backend client), use-job-poll.ts (job polling hook)
 ├── services/
 │   └── api/               # FastAPI backend (Python 3.12)
@@ -166,7 +166,7 @@ copy .env.example ..\..\.env.example  # reference only
 npm run dev
 ```
 
-Open <http://localhost:3000>. The page has two parts:
+Open <http://localhost:3000>. The page has three parts:
 
 - **Ingestion UI** (Task 016). Pick a method — **URL**, **GitHub repo**, **File upload** or **Paste text** —
   and submit. Text and files are indexed synchronously and report their `document_id` + chunk count inline;
@@ -177,6 +177,15 @@ Open <http://localhost:3000>. The page has two parts:
   `NEXT_PUBLIC_API_URL`; validation errors, FastAPI `4xx`/`5xx` `detail` messages and network/timeout
   failures are surfaced in the form rather than swallowed. (URL/GitHub jobs only advance while an ARQ worker
   is running — see the backend section.)
+- **Ask your knowledge base** (Task 017). Type a natural-language question and submit; it is posted to
+  `POST /chat/ask` through the same client and you get the **grounded answer** plus the **citations** it was
+  built from — each source card shows its document id, chunk index, similarity score, point id and any
+  available metadata. When the backend finds no relevant context the answer says so honestly and no
+  citations are shown, and the UI never invents a source. An empty question is rejected client-side; a
+  loading state disables the submit while the local model generates; errors (validation, timeout, backend
+  down) are shown as text. A new question cancels the previous request, so a stale answer cannot overwrite a
+  newer one. The answer and citations are rendered as plain text, so backend content is never interpreted as
+  markup.
 - **Header** — live API status (polls `/health` every 5 s).
 
 ## Environment configuration
@@ -248,7 +257,7 @@ Earlier live run (Task 009, same stack): **67 passed, 0 skipped**. Earlier live 
 stack): **43 passed, 0 skipped**. Earlier, with services down (Task 008): **39 passed, 4 skipped** (the
 live tests skipped for that honest reason).
 
-### Frontend checks (Task 016)
+### Frontend checks (Tasks 016–017)
 
 ```powershell
 cd apps\web
@@ -257,17 +266,19 @@ npx tsc --noEmit      # TypeScript strict type-check
 npm run build         # production build (Next.js 16 / Turbopack)
 ```
 
-Task 016 recorded: `npm run lint` clean, `npx tsc --noEmit` clean, `npm run build` succeeded (route `/`
-prerendered static). There is **no frontend test framework**; adding one is a new dependency and needs
-owner approval, so no frontend unit tests exist — the polling/error-handling logic was verified by
-inspection and the type-checker, **not** by automated tests. The Task 016 reliability review then exercised
-the **actual** `apps/web/lib/api.ts` functions (compiled with `tsc` and run under Node) against a live
-backend on `127.0.0.1:8001` (API + ARQ worker + Redis + Qdrant + Ollama): text ingest, file upload, a URL
-job and a GitHub job all reached a terminal state, and `404`/`422` responses were parsed correctly (see
-`docs/PROJECT_STATE.md` §7 and `docs/WORK_LOG.md`). The built app was also started once (`next start`) and
-confirmed to render the ingestion UI (HTTP 200); the round-trip was verified through the real client module
-rather than a headless browser, because no browser-automation dependency was added (owner approval
-required).
+Tasks 016 and 017 recorded: `npm run lint` clean, `npx tsc --noEmit` clean, `npm run build` succeeded
+(route `/` prerendered static). There is **no frontend test framework**; adding one is a new dependency and
+needs owner approval, so no frontend unit tests exist — the polling/error-handling logic was verified by
+inspection and the type-checker, **not** by automated tests. Both tasks were then exercised against a live
+backend on `127.0.0.1:8001` with the **actual** `apps/web/lib/api.ts` functions (compiled with `tsc` and run
+under Node): the Task 016 review drove text ingest, file upload, a URL job and a GitHub job to a terminal
+state and parsed `404`/`422` responses; the Task 017 review drove the `ask()` call — a relevant-context
+question returned the grounded answer + a citation, a no-context question returned an empty `sources` list
+with the fixed insufficient-context message, a whitespace-only question returned `422` and an unreachable
+base URL returned `ApiError status 0` (see `docs/PROJECT_STATE.md` §7 and `docs/WORK_LOG.md`). The built app
+was also started once (`next start`) and confirmed to render the ingestion UI (HTTP 200); the round-trip was
+verified through the real client module rather than a headless browser, because no browser-automation
+dependency was added (owner approval required).
 
 ## Troubleshooting
 
