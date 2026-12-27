@@ -2,8 +2,8 @@
 
 **Date:** 2026-12-27
 **Status:** Complete — audited, baseline established, one justified improvement implemented, regression
-tests added, validated (backend `pytest` **335 passed, 0 skipped** live; Ruff clean). **Not committed**
-(owner review pending).
+tests added, validated (backend `pytest` **335 passed, 0 skipped** live; Ruff clean). **Committed and
+pushed** (`7bf8395` feature + `3062d4a` docs); owner-reviewed and published.
 **Scope guardrails honoured:** no new dependency, no reranking model, no external/paid service, no
 LangChain/LangGraph, no rewrite of the retrieval architecture, no API-contract change, no change to the
 Ollama/Qdrant integrations or to synchronous behaviour.
@@ -162,5 +162,10 @@ Commands (run in `services/api`, live stack up: API + Qdrant + Ollama + Redis):
 
 ## 9. Git
 
-No staging, commit or push. Local `main` is in sync with `origin/main` (HEAD `2818088`); the working
-tree contains **only** the Task 018 changes (see §11 of `docs/PROJECT_STATE.md`).
+**Committed and pushed.** Two commits on `main`: `7bf8395` (`feat(rag): add configurable retrieval
+relevance threshold` — implementation + tests) and `3062d4a` (`docs: record Task 018 retrieval quality
+evaluation` — documentation). Pushed fast-forward to `origin/main`
+(`https://github.com/groot34/agentforge`). Local `main` and `origin/main` are **in sync** at `3062d4a`
+(0 ahead / 0 behind) and the working tree is **clean** after publication. A follow-up
+`docs: record Task 018 publication state` commit corrected the docs that had described Task 018 as
+uncommitted (see §11 of `docs/PROJECT_STATE.md`).

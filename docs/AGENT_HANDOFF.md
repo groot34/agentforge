@@ -42,8 +42,8 @@ page — implemented, checked the same way, and **verified live** against the AP
 **Task 018** (RAG retrieval quality audit: a deterministic evaluation `services/api/tests/test_retrieval_quality.py`
 and a configurable relevance floor `Settings.rag_min_score`, default `0.3`, applied by
 `RetrievalService._apply_relevance_floor` so weak/noise hits no longer ground answers and the honest
-insufficient-context reply is reachable — **implemented and validated, 335 passed / 0 skipped + Ruff
-clean, but NOT committed**; owner review pending).
+insufficient-context reply is reachable — **implemented, validated (335 passed / 0 skipped + Ruff clean),
+reviewed, committed and pushed** as `7bf8395` + `3062d4a`).
 Multi-page crawling and async ingestion for raw text/uploaded files have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
@@ -178,22 +178,18 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
 - **The foundation, handover, vector-store, ingestion, RAG, GitHub, readiness, jobs, frontend-ingestion and
   search/ask commits are on `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`,
   `e271845`, `03ad032`, `7f44cab`, `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`,
-  `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b`, `ae9af7c` and
-  `2818088` are on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with
-  `origin/main` (remote HEAD `2818088`). **Task 017 is committed and pushed.** **Task 018 is implemented and
-  validated but NOT committed** — its changes (see below) are the only uncommitted work in the tree.
-- **Tasks 009–017 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
+  `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b`, `ae9af7c`,
+  `2818088`, `7bf8395` and `3062d4a` are on `https://github.com/groot34/agentforge` (public); local `main`
+  is **in sync** with `origin/main` (remote HEAD `3062d4a`). **Tasks 017 and 018 are committed and pushed**;
+  the tree is clean (apart from this publication-state docs commit).
+- **Tasks 009–018 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
   `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`, plus the Task 015
   publication-state commit `0e11be9`, the Task 016 feature/docs commits `898263b`+`603b0f9`, the Task 017
-  feature/docs commits `bd2467b`+`ae9af7c` and the Task 017 publication-state docs commit `2818088`).
-  **Task 015 is complete, reviewed, verified live and published. Tasks 016 and 017 are committed and pushed.**
-  **Task 017 is implemented, reviewed (lint + type-check + build + live integration) and published.**
-  **Task 018** (relevance floor + deterministic retrieval-quality evaluation) is **implemented and validated
-  (335 passed, 0 skipped; Ruff clean) but NOT committed** — uncommitted files: modified `README.md`,
-  `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `services/api/app/config.py`,
-  `services/api/app/services/rag.py`, `services/api/app/services/retrieval.py`,
-  `services/api/tests/test_retrieval.py`; new `docs/TASK_018_REPORT.md`,
-  `services/api/tests/test_retrieval_quality.py`.
+  feature/docs commits `bd2467b`+`ae9af7c`, the Task 017 publication-state docs commit `2818088`, and the
+  Task 018 feature/docs commits `7bf8395`+`3062d4a`).
+  **Task 015 is complete, reviewed, verified live and published. Tasks 016, 017 and 018 are committed and pushed.**
+  **Task 018** (relevance floor + deterministic retrieval-quality evaluation) is **implemented, validated
+  (335 passed, 0 skipped; Ruff clean), reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs).
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -289,8 +285,8 @@ only for that reason.
 evaluation `services/api/tests/test_retrieval_quality.py`, a configurable relevance floor
 `Settings.rag_min_score` default `0.3` applied by `RetrievalService._apply_relevance_floor`, three
 regression tests in `services/api/tests/test_retrieval.py`, and a `README`/`DECISIONS`/docs update) is
-**implemented and validated** (backend `pytest` **335 passed, 0 skipped** live; Ruff `All checks passed!`)
-but **NOT committed** — owner review pending; HEAD remains `2818088`. **Task 017** (Search / Ask UI: the
+**implemented, validated** (backend `pytest` **335 passed, 0 skipped** live; Ruff `All checks passed!`),
+reviewed and **committed and pushed** (`7bf8395` feature + `3062d4a` docs; remote HEAD `3062d4a`). **Task 017** (Search / Ask UI: the
 `ask()` call in the typed
 client `apps/web/lib/api.ts`, the surface `apps/web/components/ask-form.tsx` and the composition in
 `apps/web/app/page.tsx`) is **implemented, checked** (`npm run lint` + `npx tsc --noEmit` clean, `npm run
@@ -323,8 +319,8 @@ an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 
 the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
 `7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
 and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (candidates for Task 019), which are
-**proposed and awaiting owner approval**. Task 018 is implemented and validated but **uncommitted** (owner
-review pending). Do not begin a new task, commit, or push until the owner
+**proposed and awaiting owner approval**. Task 018 is implemented, validated, reviewed and **published**
+(`7bf8395` + `3062d4a`). Do not begin a new task, commit, or push until the owner
 approves.
 
 ## 9. How to update documentation after you finish

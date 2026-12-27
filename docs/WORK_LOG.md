@@ -1167,7 +1167,31 @@ re-run. **Never fabricated:** these are the real observed results.
 **Problems:** none blocking. The floor is a heuristic (a single global cosine cutoff), not a relevance
 model; that and the other remaining limitations are recorded in `docs/TASK_018_REPORT.md` §7 and
 `docs/PROJECT_STATE.md` §8.
-**Git commit:** **none** — no staging, commit or push (owner review pending). HEAD remains `2818088`.
+**Git commit:** published after owner review — `7bf8395` (`feat(rag): add configurable retrieval relevance
+threshold`) + `3062d4a` (`docs: record Task 018 retrieval quality evaluation`), pushed fast-forward to
+`origin/main`.
+
+---
+
+## Task 018 — Publication documentation sync
+
+**Date:** 2026-12-27
+**Work completed:** Corrected the handover documentation so it records the actual publication of Task 018.
+The docs written before the publish step described Task 018 as "implemented but **not committed** — owner
+review pending" (and recorded remote HEAD `2818088`); they now describe Task 018 as **implemented,
+evaluated, reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs), with remote HEAD
+`3062d4a`, local `main` **in sync** with `origin/main` (0 ahead / 0 behind) and a **clean** working tree
+after publication. The technical limitations (the relevance floor is a single global cosine cutoff, not a
+relevance model) were left unchanged and remain accurate. Task 019 remains the next **proposed** task,
+awaiting approval. Historical records of other tasks were not rewritten.
+**Files modified:** `docs/PROJECT_STATE.md`, `docs/AGENT_HANDOFF.md`, `docs/NEXT_TASK.md`,
+`docs/WORK_LOG.md`, `docs/TASK_018_REPORT.md`.
+**Commands executed:** `git status --short`, `git branch --show-current`, `git log -5 --oneline`,
+`git status -sb`, `git diff --check`, `git add -- <files>`, `git commit`, `git push origin main`.
+**Tests and results:** documentation-only change — no code touched, so the backend suite and Ruff were
+**not** re-run (last verified: 335 passed, 0 skipped; Ruff clean).
+**Problems:** none.
+**Git commit:** `docs: record Task 018 publication state` — pushed to `origin/main`.
 
 ---
 

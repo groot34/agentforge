@@ -7,8 +7,9 @@ genuine defect it found: retrieval had **no relevance gate**, so an unrelated qu
 from weak noise while still emitting citations. Added a configurable, conservative relevance floor
 (`Settings.rag_min_score`, default `0.3`; `0.0` disables) applied in `RetrievalService`, which also makes
 the honest insufficient-context reply genuinely reachable. Backend `pytest` **335 passed, 0 skipped**
-(live); Ruff clean. Task 018 is **implemented and validated but not committed** — owner review pending;
-local `main` is otherwise in sync with `origin/main` at `2818088` with no other changes.)
+(live); Ruff clean. Task 018 is **implemented, evaluated, reviewed, committed and pushed**
+(`7bf8395` feature + `3062d4a` docs). Local `main` and `origin/main` are **in sync** at `3062d4a` and the
+working tree was **clean** after publication.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -828,9 +829,9 @@ Qdrant round-trip.
 None blocking. **Task 018** (RAG retrieval quality audit: a deterministic evaluation
 `services/api/tests/test_retrieval_quality.py`, a configurable relevance floor
 `Settings.rag_min_score` applied in `RetrievalService._apply_relevance_floor`, three regression tests in
-`services/api/tests/test_retrieval.py`, plus a docstring note in `rag.py`) is **implemented and
-validated** — backend `pytest` **335 passed, 0 skipped** (live stack up) and Ruff `All checks passed!`.
-It is **not committed**; owner review is pending. **Task 017** (Search / Ask UI: the `ask()` client call
+`services/api/tests/test_retrieval.py`, plus a docstring note in `rag.py`) is **implemented, validated,
+committed and pushed** — backend `pytest` **335 passed, 0 skipped** (live stack up) and Ruff
+`All checks passed!`; commits `7bf8395` (feature) + `3062d4a` (docs) on `origin/main`. **Task 017** (Search / Ask UI: the `ask()` client call
 in `apps/web/lib/api.ts`, the `components/ask-form.tsx` surface and the `apps/web/app/page.tsx`
 composition) is implemented, checked
 (`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (the real
@@ -951,9 +952,11 @@ approved) still occupies disk but was not touched.
 | Search / Ask commit | `bd2467b` (`feat(web): add grounded search and ask interface`) |
 | Search / Ask docs commit | `ae9af7c` (`docs: record Task 017 RAG integration review`) |
 | Task 017 publication sync commit | `2818088` (`docs: record Task 017 publication state`) |
+| Task 018 feature commit | `7bf8395` (`feat(rag): add configurable retrieval relevance threshold`) |
+| Task 018 docs commit | `3062d4a` (`docs: record Task 018 retrieval quality evaluation`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `2818088` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **not clean** — the **Task 018** changes are present and **uncommitted** (owner review pending): modified `README.md`, `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `services/api/app/config.py`, `services/api/app/services/rag.py`, `services/api/app/services/retrieval.py`, `services/api/tests/test_retrieval.py`; untracked `docs/TASK_018_REPORT.md`, `services/api/tests/test_retrieval_quality.py` |
+| Remote HEAD | `3062d4a` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **clean** — Task 018 is committed and pushed (`7bf8395` + `3062d4a`), plus this publication-state docs commit; no uncommitted changes |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -976,9 +979,10 @@ exercised against the real API on `127.0.0.1:8001`), and is now **committed and 
 implemented, checked (lint + type-check + build clean) and **verified live** (the real `ask()` run against
 the API on `127.0.0.1:8001`), and is now **committed and pushed** (`bd2467b` feature + `ae9af7c` docs).
 A follow-up `2818088` (`docs: record Task 017 publication state`) corrected the docs to record the
-publication; it is on `origin/main`. Remote HEAD is therefore `2818088`; local `main` is **in sync** with
-`origin/main` (0 ahead / 0 behind). **Task 018** (RAG retrieval quality audit — the relevance floor
+publication; it is on `origin/main`. **Task 018** (RAG retrieval quality audit — the relevance floor
 `Settings.rag_min_score` + `RetrievalService._apply_relevance_floor`, the deterministic evaluation
 `services/api/tests/test_retrieval_quality.py`, three regression tests, and a `README`/`DECISIONS`/docs
-update) is **implemented and validated (335 passed, 0 skipped; Ruff clean) but NOT committed** — the local
-working tree currently holds only these Task 018 changes, and **no staging, commit or push was performed**.
+update) is **implemented, evaluated, reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs;
+335 passed, 0 skipped; Ruff clean). Remote HEAD is `3062d4a`; local `main` is **in sync** with
+`origin/main` (0 ahead / 0 behind) and the working tree is **clean** after publication. A follow-up
+`docs: record Task 018 publication state` commit is the last docs correction.

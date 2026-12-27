@@ -3,15 +3,15 @@
 **Status:** No task is approved to execute right now. The candidates below are **proposals only** and
 require explicit owner approval before any work begins.
 
-**Task 018** (RAG retrieval quality audit) is **implemented and validated but not committed** — owner
-review pending. It added a configurable relevance floor (`Settings.rag_min_score`, default `0.3`; `0.0`
+**Task 018** (RAG retrieval quality audit) is **implemented, evaluated, reviewed, committed and pushed**
+(`7bf8395` feature + `3062d4a` docs; remote HEAD `3062d4a`). It added a configurable relevance floor
+(`Settings.rag_min_score`, default `0.3`; `0.0`
 disables) applied by `RetrievalService._apply_relevance_floor`, a deterministic evaluation
 (`services/api/tests/test_retrieval_quality.py`), three regression tests in
 `services/api/tests/test_retrieval.py`, and documentation (`README.md`, `docs/DECISIONS.md`,
 `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`,
-`docs/TASK_018_REPORT.md`). Backend `pytest` **335 passed, 0 skipped** (live) and Ruff clean. **No**
-staging, commit or push was performed; HEAD remains `2818088`. No API contract changed and no dependency
-was added. See `docs/TASK_018_REPORT.md`.
+`docs/TASK_018_REPORT.md`). Backend `pytest` **335 passed, 0 skipped** (live) and Ruff clean. No API
+contract changed and no dependency was added. See `docs/TASK_018_REPORT.md`.
 
 **Task 017** (Search / Ask UI: an `ask()` call added to the shared client `apps/web/lib/api.ts`, a
 `components/ask-form.tsx` surface, composed into `apps/web/app/page.tsx`) is **implemented, checked**
@@ -30,10 +30,9 @@ complete, verified live and **published** (`d563635` + `13a7709`).
 
 ## Recall — what the owner must decide
 
-1. **Review Task 018** and decide whether to commit/publish it (it is implemented and validated but
-   deliberately **uncommitted**).
-2. **Approve the next task.** Local `main` is in sync with `origin/main` at `2818088` apart from the
-   uncommitted Task 018 changes. Pick one of the candidates below (or a different task).
+1. **Task 018 is published** — no action needed (it is committed and pushed: `7bf8395` + `3062d4a`).
+2. **Approve the next task.** Local `main` is in sync with `origin/main` at `3062d4a` with a clean
+   working tree. Pick one of the candidates below (or a different task).
 
 ---
 
