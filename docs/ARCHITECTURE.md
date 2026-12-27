@@ -41,6 +41,11 @@ Layered internally; still one deployable service (modular monolith):
 - `routers/` — HTTP endpoints. Implemented: `health` (`/health`, `/health/ready`), `vector`
   (`/vector/*`), `documents` (`/documents/ingest`, `POST /documents/upload`, `POST /documents/url`,
   `POST /documents/github`, `/documents/{document_id}`) and `chat` (`POST /chat/ask`). Planned: sources, jobs.
+  `/health` is a **liveness** probe — it never contacts a dependency and always returns 200 while the
+  process is up. `/health/ready` is a **readiness** probe — it checks every dependency needed for normal
+  operation (**Ollama** and **Qdrant**) through the lifespan-managed clients, each bounded by a 5 s timeout,
+  reports a per-dependency status under `checks`, and returns 503 if any is unavailable. Postgres/Redis
+  checks are added when their clients exist (Phase 2).
 - `services/` — integrations. Implemented: `ollama` (chat + embeddings), `qdrant` (thin REST client +
   `match_filter`), `vector_store` (embeds text via Ollama and stores/searches it in Qdrant, incl. a
   `document_id` payload filter; owns `DOCUMENT_ID_KEY`), `chunking` (pure text splitter), `ingestion`

@@ -23,7 +23,10 @@ exposed at `POST /chat/ask`, with citations), **Task 011** (file-upload ingestio
 guard — connection pinned to the validated IP — and feeds the same ingestion service), **Task 013**
 (GitHub repository ingestion source: `POST /documents/github`, which resolves a public repository ref to an
 immutable commit, lists its tree over the GitHub REST API, selects text/code files and feeds each one
-through the same ingestion service — **approved GitHub hosts only**, reusing the Task 012 SSRF guard).
+through the same ingestion service — **approved GitHub hosts only**, reusing the Task 012 SSRF guard), plus
+**Task 014** (Qdrant readiness integration: `GET /health/ready` now probes Ollama **and** Qdrant with a
+per-dependency status and a bounded timeout, reusing `QdrantClient.is_ready`; `GET /health` stays a
+dependency-free liveness probe).
 Background jobs (and multi-page crawling) have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
@@ -149,7 +152,8 @@ pip install -e .
 pip install pytest pytest-asyncio ruff
 uvicorn app.main:app --reload --port 8000
 ```
-Endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama only so far), the Task 008
+Endpoints: `GET /health` (liveness — never contacts a dependency), `GET /health/ready` (readiness — probes
+**Ollama and Qdrant**, per-dependency status, 503 if either is down), the Task 008
 vector API (`POST /vector/points`, `POST /vector/search`, `GET /vector/points/{id}`,
 `DELETE /vector/points/{id}`), the Task 009 document API (`POST /documents/ingest`,
 `DELETE /documents/{document_id}`), the Task 011 upload endpoint (`POST /documents/upload`, multipart),
@@ -167,13 +171,14 @@ npm install
 npm run dev            # http://localhost:3000
 ```
 
-**Ollama (native):** must be running for `/health/ready` and any model call.
+**Ollama (native):** must be running for `/health/ready` and any model call. **Qdrant** (Docker) must also
+be running for `/health/ready`; readiness is 503 if either is unavailable.
 
 ## 6. How to execute tests
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 282 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 289 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -181,7 +186,7 @@ cd apps\web
 npm run lint
 npx tsc --noEmit
 ```
-The **unit** tests (`test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
+The **unit** tests (`test_health.py`, `test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
 `test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_url_fetch.py`,
 `test_github_fetch.py`, `test_documents_api.py`, `test_documents_url_api.py`, `test_documents_github_api.py`,
 `test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use `httpx.MockTransport` (the URL and GitHub tests
@@ -205,20 +210,23 @@ only for that reason.
 
 ## 8. The currently approved task
 
-Task 013 (GitHub repository ingestion source: `POST /documents/github` + `app/services/github_fetch.py`,
-plus the reliability/security review that fixed failure-safe replacement, repository-scoped ids,
-truncated-tree handling and unsafe-name parsing, and the versioning review that switched to **commit-free
-latest-state ids** and added stale removed/renamed-file pruning) is
-**complete and verified live (282 passed, 0 skipped)** but **not committed** — the workspace holds the
-Task 013 change set. Task 012 (URL ingestion source with an SSRF guard, incl. the DNS-rebinding
-connection-pinning fix) is complete, verified live and **published** (`d35efa7` + `d95b0d0`). Task 011
-(file-upload
-ingestion source, incl. the upload size-limit hardening) is complete, verified live and **published**
-(`e8da3b0` + `c9fe25d`). Task 010 (Retrieval-Augmented Generation) is complete, verified live and
-**pushed** (`03ad032` + `7f44cab`); Task 009 (text chunking & document ingestion) is complete, verified
-live and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 014 — wire the Qdrant
-readiness probe into `/health/ready`), which is **proposed and awaiting owner approval**. Do not begin it,
-commit, or push until it is approved.
+Task 014 (Qdrant readiness integration: `GET /health/ready` now probes **Ollama and Qdrant** through the
+lifespan-managed clients, each bounded by a 5 s timeout, reporting a per-dependency status and returning 503
+if either is unavailable, while `GET /health` stays a dependency-free liveness probe; the Qdrant probe reuses
+`QdrantClient.is_ready`) is **complete and verified live (289 passed, 0 skipped)** but **not committed** —
+the workspace holds the Task 014 change set. Task 013 (GitHub repository ingestion source: `POST
+/documents/github` + `app/services/github_fetch.py`, plus the reliability/security review that fixed
+failure-safe replacement, repository-scoped ids, truncated-tree handling and unsafe-name parsing, and the
+versioning review that switched to **commit-free latest-state ids** and added stale removed/renamed-file
+pruning) is complete, verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`).
+Task 012 (URL ingress with an SSRF guard, incl. the DNS-rebinding connection-pinning fix) is complete,
+verified live and **published** (`d35efa7` + `d95b0d0`). Task 011 (file-upload ingestion, incl. the upload
+size-limit hardening) is complete, verified live and **published** (`e8da3b0` + `c9fe25d`). Task 010
+(Retrieval-Augmented Generation) is complete, verified live and **pushed** (`03ad032` + `7f44cab`); Task
+009 (text chunking & document ingestion) is complete, verified live and **pushed**. See `docs/NEXT_TASK.md`
+for the next proposed task (**Task 015 — asynchronous ingestion via an ARQ/Redis job queue**, which would add
+the `arq`/`redis` dependency and so needs explicit owner approval), which is **proposed and awaiting owner
+approval**. Do not begin it, commit, or push until it is approved.
 
 ## 9. How to update documentation after you finish
 

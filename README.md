@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -103,7 +103,7 @@ copy .env.example .env    # optional; defaults work out of the box
 uvicorn app.main:app --reload --port 8000
 ```
 
-Health endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama only).
+Health endpoints: `GET /health` (liveness — the process is up; it never contacts a dependency, so it stays 200 even when Ollama or Qdrant is down), `GET /health/ready` (readiness — probes **Ollama and Qdrant**; returns **503** if either is unavailable and reports a per-dependency status under `checks`).
 
 Vector endpoints (Task 008; require Qdrant running — see below):
 
@@ -195,10 +195,11 @@ round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_
 round-trip (`test_rag_live.py`) and the live GitHub round-trip (`test_github_live.py`) additionally need
 Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 013 incl. its reliability/security and versioning reviews, Qdrant + Ollama
-up): **282 passed, 0 skipped** — the live Ollama tests, the live Qdrant round-trip, the live
-document-ingestion round-trip, the live upload round-trip, the live RAG round-trip and the live GitHub
-round-trip all ran. Earlier live run (Task 012, same stack):
+Latest verified live run (Task 014, Qdrant + Ollama up): **289 passed, 0 skipped** — the live Ollama
+tests, the live Qdrant round-trip, the live document-ingestion round-trip, the live upload round-trip,
+the live RAG round-trip and the live GitHub round-trip all ran. Earlier live run (Task 013 incl. its
+reliability/security and versioning reviews, same stack): **282 passed, 0 skipped**. Earlier live run
+(Task 012, same stack):
 **186 passed, 0 skipped**. Earlier live run (Task 011, same stack): **111 passed, 0 skipped**.
 Earlier live run (Task 010, same stack): **86 passed, 0 skipped**.
 Earlier live run (Task 009, same stack): **67 passed, 0 skipped**. Earlier live run (Task 008A, same
@@ -208,7 +209,7 @@ live tests skipped for that honest reason).
 ## Troubleshooting
 
 - **`docker compose up` fails on port bind** — another process owns the port. Check with `Get-NetTCPConnection -LocalPort <port> -State Listen`. Windows also reserves ranges (`netsh interface ipv4 show excludedportrange protocol=tcp`); pick ports outside them.
-- **`/health/ready` returns 503** — Ollama not running. Start it (`ollama serve` or launch the app).
+- **`/health/ready` returns 503** — a required dependency is down. The response body names it under `checks`: `"ollama": "unreachable"` (Ollama not running — start it with `ollama serve` or launch the app) and/or `"qdrant": "unavailable"` (Qdrant not running or not ready — `cd infra && docker compose up -d qdrant`). `GET /health` stays 200 regardless: it is a liveness probe and does not contact dependencies.
 - **Ollama 404 on chat/embed** — model not pulled yet: `ollama pull <model>`.
 - **Vector/document/chat endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`. Ingestion (`/documents/ingest`) also needs Ollama for embeddings, and `/chat/ask` needs Ollama for both embeddings and the chat model.
 - **`POST /documents/upload` returns 413/415/422** — the file exceeded `UPLOAD_MAX_BYTES` (**413**), its content type is not in `UPLOAD_ALLOWED_MIME` (**415**), or it was empty, not valid UTF-8, or carried invalid `metadata` JSON (**422**). Only text-like types are accepted for now.

@@ -446,3 +446,27 @@ itself cannot list completely is refused (502). The
 unauthenticated API is rate-limited to ~60 requests/hour, so larger repositories may need `GITHUB_TOKEN`.
 Only text/code files by extension are ingested (no language-aware parsing), and only the **first**
 validated address is used for pinning.
+
+## 2026-12-27 — Liveness vs readiness, and a Qdrant readiness probe — Task 014
+
+**Context.** `/health/ready` claimed to report whether the API was ready for normal operation but probed
+**Ollama only**, even though every vector/document/chat path also needs Qdrant. A Qdrant outage was
+discovered only when a user request failed with 503. A `QdrantClient.is_ready()` probe already existed
+(GET `/readyz`, unit-tested in Task 008) but was never wired into the health route.
+**Decision.** Keep two distinct probes and give each one job: `GET /health` is **liveness** — it reports
+only that the process is up, never contacts a dependency, and always returns 200. `GET /health/ready` is
+**readiness** — it checks every dependency the API needs (Ollama *and* Qdrant), reports a per-dependency
+status under `checks` (`{"ollama": "ok"|"unreachable", "qdrant": "ok"|"unavailable"}`), and returns 503 if
+any is unavailable. The Qdrant check **reuses** `QdrantClient.is_ready()` rather than duplicating probe
+logic; `is_ready` gained an optional `timeout` so the probe is bounded (`READINESS_TIMEOUT_SECONDS = 5.0`),
+and it never raises (transport failure/timeout/non-success → not ready). The checks run through the
+lifespan-managed shared HTTP client and Qdrant client (FastAPI dependency injection), so a probe opens no
+new connection pool and tests can inject a mock transport.
+**Rationale.** Conflating the two probes is a classic reliability bug: a liveness probe that failed because
+a *dependency* was down would make an orchestrator kill and restart a perfectly healthy process, and a
+readiness probe that ignored a required dependency would route traffic to an instance that cannot serve it.
+Reporting each dependency separately lets an operator see *which* one is down without guessing. Reusing
+`is_ready` keeps a single definition of "Qdrant is ready" (one place to change `/readyz`), and bounding each
+check with an explicit timeout means a hung dependency degrades readiness promptly instead of hanging it
+forever. Postgres and Redis are intentionally not checked yet because their clients do not exist — a
+documented gap, to be closed when those clients land (Phase 2).

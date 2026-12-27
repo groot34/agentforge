@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 013 — GitHub repository ingestion source implemented; reliability/security and versioning/identity reviews complete; **not committed**).
+**Last updated:** 2026-12-27 (Task 014 — Qdrant readiness integrated into `/health/ready`; Ollama + Qdrant both probed; **not committed**).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -54,8 +54,8 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | App-scoped `httpx.AsyncClient` via FastAPI lifespan | Implemented, Tested |
 | Backend | Ollama chat (`/api/chat`) + embeddings (`/api/embed`) service | Implemented, **Verified live** against the approved models (chat + 768-dim embedding) |
 | Backend | Ollama input/response validation, embedding-dimension contract | Implemented, Tested (unit mocked + live) |
-| Backend | `GET /health` (liveness) | Implemented, Tested |
-| Backend | `GET /health/ready` (readiness; Ollama only) | Implemented, Tested |
+| Backend | `GET /health` (liveness; never contacts a dependency) | Implemented, Tested |
+| Backend | `GET /health/ready` (readiness; probes Ollama **and** Qdrant, per-dependency status, 503 if either down) | Implemented, Tested (unit mocked) + **Verified live** (Task 014) |
 | Backend | Qdrant REST client (`app/services/qdrant.py`) with lifecycle wiring | Implemented, **Verified live** (Task 008A unit + live round-trip) |
 | Backend | Vector store service (`app/services/vector_store.py`): embed + store/search | Implemented, **Verified live** (Task 008A) |
 | Backend | Vector API (`/vector/*`): upsert, search, retrieve, delete | Implemented, **Verified live** via real HTTP (Task 008A) |
@@ -183,6 +183,29 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live run — Task 014, 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+289 passed in 68.26s
+```
+
+- **289 passed, 0 skipped** (+7 vs. Task 013's 282; all the live Ollama/Qdrant/ingestion/RAG/upload/GitHub
+  round-trips ran). Focused run `.\.venv\Scripts\python.exe -m pytest tests/test_health.py
+  tests/test_qdrant_unit.py -q -rs` → **23 passed in 0.68s**. `ruff check app tests` → **All checks passed!**
+- New coverage (all mocked, no live server needed): `tests/test_health.py` was rewritten to inject a
+  recording `httpx.MockTransport` client and a real `QdrantClient` over that transport, with 8 tests —
+  `/health` liveness stays 200 with dependencies down; `/health/ready` 200 when all healthy (asserting each
+  request billed a 5.0 s timeout); 503 with `checks.qdrant == "unavailable"` when Qdrant is unreachable,
+  times out or answers 503-non-JSON; 503 when Ollama is unreachable while Qdrant is healthy; 503 when both
+  are down. `tests/test_qdrant_unit.py` gained `test_is_ready_applies_timeout_override` (per-call timeout is
+  honoured) and `test_is_ready_reports_transport_failure_as_not_ready`.
+- Live readiness check (Task 014, `uvicorn` on `127.0.0.1:8010`): `GET /health` → **200** `{"status":"ok"}`;
+  `GET /health/ready` → **200** `{"status":"ready","checks":{"ollama":"ok","qdrant":"ok"}}`. Direct probes:
+  `GET http://localhost:6333/readyz` → *"all shards are ready"*; `GET http://localhost:11434/api/version`
+  → `{"version":"0.34.4"}`.
 
 ### Live run — Task 013 (implementation + §10 review), 2026-12-27 (all services up)
 
@@ -474,8 +497,12 @@ Qdrant round-trip.
   or empty-ish match is still passed as context. The model, not a score cutoff, decides insufficiency.
 - **No cross-document de-duplication or citation dedup** — overlapping chunks of the same document can
   appear as separate sources.
-- `/health/ready` checks **Ollama only**; the Qdrant readiness probe (`QdrantClient.is_ready`) exists but
-  is not yet wired into `/health/ready`. Postgres/Redis checks are pending until their clients exist.
+- `/health/ready` now checks **Ollama and Qdrant** (each with a 5 s timeout, per-dependency status under
+  `checks`, 503 if either is unavailable); the Qdrant probe reuses `QdrantClient.is_ready()`. Postgres/Redis
+  checks are still pending until their clients exist.
+- Readiness is **probe-based, not deep**: the Ollama check hits `/api/version` (live process, not a model
+  call) and the Qdrant check hits `/readyz` (store reachable) — neither verifies that a specific model is
+  pulled or that the target collection exists, so a reachable-but-unconfigured dependency still reports ok.
 - No authentication; API binds `0.0.0.0` in the default config (dev-only).
 - No Dockerfiles / application containers (planned for a later phase).
 - Chat was validated with a short prompt only; long-context and streaming behaviour are untested.
@@ -484,13 +511,17 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 013** (GitHub repository ingestion source: `POST /documents/github` +
+None blocking. **Task 014** (Qdrant readiness integrated into `GET /health/ready` — the readiness probe now
+checks Ollama **and** Qdrant with a per-dependency status and a bounded 5 s timeout, reusing
+`QdrantClient.is_ready`; `/health` stays a dependency-free liveness probe; code + tests + docs)
+is complete and verified live (289 passed, 0 skipped) — **not committed**.
+**Task 013** (GitHub repository ingestion source: `POST /documents/github` +
 `app/services/github_fetch.py` with strict reference parsing, ref→SHA resolution, tree listing + file
 selection and guarded per-file fetch reusing the Task 012 SSRF guard; code + tests + docs, plus a
 reliability/security review that fixed failure-safe replacement, id scoping and truncated-tree handling,
 and a versioning/identity review that switched to commit-free latest-state document ids and added
 removed/renamed-file pruning)
-is complete and verified live (282 passed, 0 skipped) — **not committed**.
+is complete, verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` feature + `92cfd74` docs).
 **Task 012** (URL ingestion source: `POST /documents/url` + SSRF guard + connection pinning + streaming size
 cap) is complete, verified live (186 passed, 0 skipped) and **published** (`d35efa7` feature + `d95b0d0`
 docs).
@@ -538,17 +569,20 @@ approved) still occupies disk but was not touched.
 | Upload docs commit | `c9fe25d0cd0df95dac653eb2fc0220769387e7a4` (`docs: record Task 011 upload ingestion and security review`) |
 | URL commit | `d35efa7` (`feat(api): add SSRF-safe URL document ingestion`) |
 | URL docs commit | `d95b0d0ed813addd28316724c4ecd96c8d553e92` (`docs: record Task 012 URL ingestion and SSRF hardening`) |
+| GitHub commit | `ab5b8b8` (`feat(api): add GitHub repository ingestion`) |
+| GitHub docs commit | `92cfd741e748e6f8e25f1e64ad6bf833aa284d45` (`docs: record Task 013 GitHub ingestion and versioning`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `d95b0d0` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `92cfd74` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C), the **Task 011** feature
-(`e8da3b0`) + docs (`c9fe25d`) commits, and the **Task 012** feature (`d35efa7`) + docs (`d95b0d0`) commits
-are **pushed** to `origin/main` (remote HEAD `d95b0d0`; local `main` in sync). **Task 013** (GitHub
-repository ingestion source: `POST /documents/github` + `app/services/github_fetch.py`, plus the
-reliability/security and versioning-review fixes) is implemented, verified live (282 passed, 0 skipped) and
-documented but **not committed** — the working tree holds the uncommitted Task 013 change set (modified
-`config.py`/`main.py`/`routers/documents.py`/`services/ingestion.py`/`services/qdrant.py`/
-`services/vector_store.py`/`services/url_fetch.py` + both `.env.example` files, new `github_fetch.py` + the
-three new test files, plus these Task 013 documentation updates). Nothing was committed or pushed by this
-task.
+(`e8da3b0`) + docs (`c9fe25d`) commits, the **Task 012** feature (`d35efa7`) + docs (`d95b0d0`) commits,
+and the **Task 013** feature (`ab5b8b8`) + docs (`92cfd74`) commits
+are **pushed** to `origin/main` (remote HEAD `92cfd74`; local `main` in sync). **Task 014** (Qdrant
+readiness integrated into `GET /health/ready` — Ollama **and** Qdrant probed with a per-dependency status
+and a 5 s timeout, reusing `QdrantClient.is_ready`; `/health` kept as a dependency-free liveness probe) is
+implemented, verified live (289 passed, 0 skipped) and documented but **not committed** — the working tree
+holds the uncommitted Task 014 change set (`services/api/app/routers/health.py`,
+`services/api/app/services/qdrant.py`, `services/api/tests/test_health.py`,
+`services/api/tests/test_qdrant_unit.py`, plus these Task 014 documentation updates). Nothing was committed
+or pushed by this task.

@@ -738,4 +738,43 @@ the working tree now holds **only** the Task 013 change set plus these documenta
 
 ---
 
+## Task 014 — Qdrant readiness integration into `/health/ready`
+
+**Date:** 2026-12-27
+**Work completed:** Wired Qdrant availability into the readiness probe so `GET /health/ready` reflects the
+**whole** dependency set, not Ollama alone. Confirmed the starting state (HEAD `92cfd74`, feature commit
+`ab5b8b8`, local `main` in sync with `origin/main`, tree clean) and found `QdrantClient.is_ready()` already
+existed (GET `/readyz`) but was unused by the route. Rather than duplicating probe logic, **reused**
+`is_ready` and added an optional bounded `timeout` to it (threaded through `_send`). Rewrote
+`app/routers/health.py`: `/health` is now documented and kept as a **liveness** probe (never contacts a
+dependency, always 200); `/health/ready` checks **Ollama and Qdrant** through the lifespan-managed clients
+(FastAPI DI), bounds each check with `READINESS_TIMEOUT_SECONDS = 5.0`, reports per-dependency status under
+`checks` (`ollama: ok|unreachable`, `qdrant: ok|unavailable`) and returns **503** if any is unavailable.
+Rewrote `tests/test_health.py` to inject a recording `httpx.MockTransport` + a real `QdrantClient` over that
+transport (8 tests) and added two `is_ready` unit tests. Updated README, ARCHITECTURE, DECISIONS,
+PROJECT_STATE, WORK_LOG, NEXT_TASK, AGENT_HANDOFF and created `docs/TASK_014_REPORT.md`.
+**Files created/modified:** `services/api/app/routers/health.py` (rewritten),
+`services/api/app/services/qdrant.py` (`is_ready(*, timeout)` + `_send(timeout)`),
+`services/api/tests/test_health.py` (rewritten, 8 tests), `services/api/tests/test_qdrant_unit.py` (+2),
+`README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`,
+`docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`, `docs/TASK_014_REPORT.md`.
+**Commands executed:** `git status` / `git log --oneline -5` (before and after);
+`.\.venv\Scripts\python.exe -m pytest tests/test_health.py tests/test_qdrant_unit.py -q -rs`;
+`.\.venv\Scripts\python.exe -m pytest -q -rs`; `.\.venv\Scripts\python.exe -m ruff check app tests`;
+a live `uvicorn app.main:app --port 8010` + `Invoke-RestMethod /health` and `/health/ready`.
+**Tests and results:** focused run → **23 passed in 0.68s**. Full suite `pytest -q -rs` →
+**289 passed in 68.26s** (0 skipped — the live Ollama, Qdrant, ingestion, upload, RAG and GitHub
+round-trips all ran). `ruff check app tests` → **All checks passed!** Live readiness (stack up):
+`GET /health` → **200** `{"status":"ok"}`; `GET /health/ready` → **200**
+`{"status":"ready","checks":{"ollama":"ok","qdrant":"ok"}}`; direct `GET localhost:6333/readyz` →
+*"all shards are ready"*; `GET localhost:11434/api/version` → `{"version":"0.34.4"}`.
+**Problems:** none blocking. No new dependency was needed (the `httpx` client, the existing `QdrantClient`
+and FastAPI DI). The endpoint stays probe-based (not deep): it verifies each dependency is reachable, not
+that a specific model is pulled or the target collection exists.
+**Git commit:** none — the workspace holds the uncommitted Task 014 change set (owner review pending; do not
+commit or push). Task 013 was **published** before this task (`ab5b8b8` feature + `92cfd74` docs), so the
+working tree now holds **only** the Task 014 change set plus these documentation updates.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*
