@@ -327,7 +327,8 @@ whitespace body → 422. Cleanup: `agentforge_chunks` back to **0** points.
 **Problems:** none with the implementation. Host port 8000 was again occupied by an unrelated local
 container, so the API was bound to `127.0.0.1:8010` for the HTTP checks (default-port deviation only).
 One ruff **RUF007** (`zip(chunks, chunks[1:])` → `itertools.pairwise()`) was fixed in `test_chunking.py`.
-**Git commit:** none (uncommitted, not pushed — per task instructions).
+**Git commit:** `3d9ffb7a1287d025fbf0663ab5a5893a34a8e06a` — `feat(api): add text chunking and /documents endpoints`
+(committed in **Task 009B**; **not pushed**).
 
 ---
 

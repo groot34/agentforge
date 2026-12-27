@@ -1,8 +1,8 @@
 # Next Task — Task 011: File-upload ingestion source
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Do not commit or push. Task 009 (text chunking & document ingestion) is complete and **verified live**
-but **uncommitted / not pushed** in the working tree.
+Do not commit or push. Task 009 (text chunking & document ingestion) is complete, **verified live**, and
+**committed** as `3d9ffb7` (**not pushed**).
 
 ---
 

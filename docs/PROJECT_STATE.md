@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 009 — text chunking & document ingestion, uncommitted).
+**Last updated:** 2026-12-27 (Task 009B — Task 009 committed `3d9ffb7`, not pushed).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -224,9 +224,9 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 009** (text chunking + document ingestion, code + tests + docs) is complete in the
-working tree but **uncommitted/not pushed** (per instructions) — a new change set awaiting review.
-`qwen3:14b` (~9.3 GB, not approved) still occupies disk but was not touched.
+None blocking. **Task 009** (text chunking + document ingestion, code + tests + docs) is complete,
+verified live, and **committed** as `3d9ffb7` (Task 009B) — **not pushed**. `qwen3:14b` (~9.3 GB, not
+approved) still occupies disk but was not touched.
 
 ## 10. What is implemented vs. tested vs. unverified (summary)
 
@@ -249,9 +249,10 @@ working tree but **uncommitted/not pushed** (per instructions) — a new change 
 | Handover commit | `81f55454613bd1c8e402f80de6cbf945f57f712c` (`docs: update AgentForge project handover and task history`) |
 | Vector-store commit | `5f3e29fc4c9044174412275362d6b54a38f1a0f4` (`feat(api): add Qdrant vector storage and /vector endpoints`) |
 | Docs commit | `dd397c62ca0fce7af6f8c8d2eeda0322cf13b5d4` (`docs: record verified Qdrant implementation`) |
+| Ingestion commit | `3d9ffb7a1287d025fbf0663ab5a5893a34a8e06a` (`feat(api): add text chunking and /documents endpoints`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `dd397c6` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `dd397c6` — local `main` is **1 commit ahead** (`3d9ffb7` in Task 009B, **not yet pushed**) |
 
-The Task 008/008A/008D commits are pushed; `main` and `origin/main` are at `dd397c6`. **Task 009 is
-uncommitted** — a working-tree change set (7 modified, 7 new files) awaiting review; nothing has been
-committed or pushed for it.
+The Task 008/008A/008D commits are pushed; **Task 009 is committed** as `3d9ffb7` in **Task 009B**
+(21 files: 13 modified + 8 new) — **not pushed**. The commit-hash doc updates made after committing are
+the remaining **uncommitted documentation change** left in the working tree.

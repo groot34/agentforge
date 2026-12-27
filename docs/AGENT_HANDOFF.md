@@ -60,11 +60,12 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   `app/services/ingestion.py` (`IngestionService`: chunk → embed → store, with rollback) and
   `app/routers/documents.py` (`POST /documents/ingest`, `DELETE /documents/{document_id}`). Chunk
   size/overlap come from `CHUNK_SIZE`/`CHUNK_OVERLAP` (defaults 800/100).
-- **The foundation, handover, vector-store and docs commits are pushed.** Branch `main` is **in sync**
-  with `origin/main` at `dd397c6`; the earlier commits `9311346`, `81f5545` and `5f3e29f` are on
+- **The foundation, handover, vector-store and ingestion commits are on `main`.** `origin/main` is at
+  `dd397c6`; commits `9311346`, `81f5545`, `5f3e29f` and `dd397c6` are pushed to
   `https://github.com/groot34/agentforge` (public).
-- **Task 009 is uncommitted** — a working-tree change set awaiting review (nothing committed or pushed
-  for it).
+- **Task 009 is committed** as `3d9ffb7` (`feat(api): add text chunking and /documents endpoints`,
+  **Task 009B**) — local `main` is **1 commit ahead** of `origin/main` (**not pushed**). A post-commit
+  documentation update is left uncommitted.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -134,8 +135,8 @@ approved models are installed; they skip only for that reason.
 
 ## 8. The currently approved task
 
-Task 009 (text chunking & document ingestion) is **complete and verified live** but **uncommitted /
-not pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 011 — file-upload ingestion
+Task 009 (text chunking & document ingestion) is **complete, verified live and committed** as `3d9ffb7`
+(**not pushed**). See `docs/NEXT_TASK.md` for the next proposed task (Task 011 — file-upload ingestion
 source), which is **proposed and awaiting owner approval**. Do not begin it, commit, or push until it is
 approved.
 

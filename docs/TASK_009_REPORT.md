@@ -1,7 +1,7 @@
 # Task 009 Report — Text chunking & document ingestion
 
 **Date:** 2026-12-27
-**Status:** Complete — verified live. **Uncommitted / not pushed** (per instructions).
+**Status:** Complete — verified live. **Committed** as `3d9ffb7` (Task 009B); **not pushed**.
 **Baseline commit:** `dd397c6` (`docs: record verified Qdrant implementation`), in sync with `origin/main`.
 
 ---
@@ -197,5 +197,7 @@ repository fetcher, or wiring a Qdrant readiness probe into `/health/ready`.
 
 ## 10. Git status
 
-Nothing committed or pushed for Task 009. Branch `main` is in sync with `origin/main` at `dd397c6`; the
-Task 009 change set (7 modified + 7 new files) is in the working tree, unstaged, awaiting review.
+Committed as **`3d9ffb7a1287d025fbf0663ab5a5893a34a8e06a`** (`feat(api): add text chunking and /documents
+endpoints`) in **Task 009B** — **not pushed**. Branch `main` is **1 commit ahead** of `origin/main`
+(which remains at `dd397c6`). The commit contains 21 files (13 modified + 8 new); the commit-hash doc
+updates made after committing are left uncommitted.
