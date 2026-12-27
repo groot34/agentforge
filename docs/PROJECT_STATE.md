@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 009B — Task 009 committed `3d9ffb7`, not pushed).
+**Last updated:** 2026-12-27 (Task 010 — RAG pipeline implemented + verified live; **not committed**).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -16,12 +16,14 @@ Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-stor
 API surface (embed-upsert, semantic search, metadata retrieval, delete). **Task 009** added the first
 real ingestion step: configurable text chunking plus a document-ingestion service (split → embed →
 store, with document-level delete) exposed at `POST /documents/ingest` and
-`DELETE /documents/{document_id}`. External fetchers (GitHub/URL/file) and background jobs have **not**
-started yet.
+`DELETE /documents/{document_id}`. **Task 010** added the answering half of the loop: a retrieval
+service and a grounded-generation RAG service exposed at `POST /chat/ask` (local `qwen2.5:3b-instruct`,
+answers restricted to retrieved context, citations built from the retrieved chunks). External fetchers
+(GitHub/URL/file) and background jobs have **not** started yet.
 
-Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push) and 010 (push the
-documentation commit) are complete; the foundation, handover and Qdrant commits are **pushed** to
-`origin/main` (see §11).
+Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push) and the
+push-the-documentation-commit task are complete; the foundation, handover, vector-store, ingestion and
+post-ingestion-docs commits are **pushed** to `origin/main` (see §11).
 
 The project runs two parallel **engineering tracks** — AI application engineering (the phases below)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation in free
@@ -45,6 +47,10 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Document ingestion service (`app/services/ingestion.py`): chunk → embed → store, rollback | Implemented, **Verified live** (Task 009 unit + live round-trip) |
 | Backend | Document API (`/documents/ingest`, `/documents/{id}`): ingest + document delete | Implemented, **Verified live** via real HTTP (Task 009) |
 | Backend | Document-level delete by metadata filter (`VectorStore.delete_by_metadata`) | Implemented, **Verified live** (Task 009) |
+| Backend | Retrieval service (`app/services/retrieval.py`): embed question → filtered top-k search → typed chunks | Implemented, **Verified live** (Task 010 unit + live round-trip) |
+| Backend | RAG service (`app/services/rag.py`): controlled numbered prompt → grounded answer + citations | Implemented, **Verified live** (Task 010) |
+| Backend | Chat API (`POST /chat/ask`): validated request/response, 422/503 handling | Implemented, **Verified live** via real HTTP (Task 010) |
+| Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
 | Infra | Qdrant 768-dim cosine collection (create/insert/search) | Verified live (Task 005 REST; Task 008A through the app) |
@@ -74,13 +80,16 @@ AgentForge/
 │       │   ├── routers/health.py # /health, /health/ready
 │       │   ├── routers/vector.py # /vector/* (upsert, search, retrieve, delete)
 │       │   ├── routers/documents.py # /documents/* (ingest, delete document)
+│       │   ├── routers/chat.py   # /chat/ask (RAG question answering)
 │       │   └── services/
 │       │       ├── ollama.py       # generate_response(), generate_embedding()
-│       │       ├── qdrant.py       # QdrantClient (thin async REST client)
-│       │       ├── vector_store.py # VectorStore (embed + store/search/delete)
+│       │       ├── qdrant.py       # QdrantClient (thin async REST client) + match_filter()
+│       │       ├── vector_store.py # VectorStore (embed + store/search/delete) + DOCUMENT_ID_KEY
 │       │       ├── chunking.py     # chunk_text() (pure: size + overlap)
-│       │       └── ingestion.py    # IngestionService (chunk → embed → store + rollback)
-│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, documents (unit + live)
+│       │       ├── ingestion.py    # IngestionService (chunk → embed → store + rollback)
+│       │       ├── retrieval.py    # RetrievalService (embed question → filtered top-k chunks)
+│       │       └── rag.py          # RagService (retrieve → prompt → grounded answer + citations)
+│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, documents, retrieval, rag, chat (unit + live)
 │       ├── pyproject.toml
 │       └── .env.example
 ├── infra/
@@ -108,7 +117,8 @@ AgentForge/
 No new Python dependency was added for Task 008: Qdrant is reached over its REST API through the
 existing `httpx` client (see `docs/DECISIONS.md`). Task 009 likewise added **no dependency** — the
 chunker is a pure standard-library module (`app/services/chunking.py`) and Qdrant filter-delete uses
-the same REST client.
+the same REST client. Task 010 also added **no dependency**: retrieval reuses `VectorStore.search`,
+generation reuses the existing `generate_response`, and the prompt/citation logic is plain Python.
 
 ## 5. Model installation status
 
@@ -137,6 +147,32 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live run — Task 010, 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+85 passed in 59.29s
+```
+
+- **85 passed, 0 skipped.** All live tests ran: the 3 live Ollama tests (`test_ollama.py`), the live
+  Qdrant round-trip (`test_qdrant_live.py`), the live document-ingestion round-trip
+  (`test_ingestion_live.py`) and the new live RAG round-trip
+  (`test_rag_live.py::test_rag_roundtrip`).
+- The 18 new Task 010 tests pass in isolation: `test_retrieval.py` 7, `test_rag.py` 4,
+  `test_chat_api.py` 6, `test_rag_live.py` 1.
+- `ruff check app tests` → **All checks passed!** Frontend `npm run lint` / `npx tsc --noEmit` unchanged
+  by this task (backend-only change).
+
+Live manual verification (Task 010, via the running API on `127.0.0.1:8010` — port 8000 was occupied by
+an unrelated local container): `POST /documents/ingest` → `document_id=rag-manual-1 chunks=2`;
+`POST /chat/ask` → `model=qwen2.5:3b-instruct sources=2`, top citation `document_id=rag-manual-1
+chunk_index=0 score=0.6851`; the answer was grounded (`"Cats are small domesticated felines kept as
+pets. This information is directly provided in the first context passage."`). `DELETE
+/documents/rag-manual-1` → `{"deleted":2}`; asking again against the now-empty knowledge base returned
+`sources=0` and the fixed no-context answer; a whitespace-only question → HTTP 422. After cleanup
+`agentforge_chunks` held **0** points (`points_count=0`, status green). Server stopped.
 
 ### Live run — Task 009, 2026-12-27 (all services up)
 
@@ -194,6 +230,15 @@ body/params, search parsing, retrieve, delete, dimension-mismatch `ValueError`, 
 `ValueError`, HTTP-error→`QdrantError`, transport-error→`QdrantError`, `is_ready`, the
 embed→store→search path and the `/vector/*` status codes (201/200/404/422/503).
 
+Task 010 unit tests assert, via a mocked transport: question embedding + ranked-hit mapping with
+reserved payload keys stripped into `metadata`, `top_k` honoured as the search limit, the settings
+default used when `top_k` is omitted, the optional `document_id` filter, empty-question and invalid
+`top_k` `ValueError`s, and the no-hits empty list (retrieval); answer text + citations from the
+retrieved chunks, the system instruction and numbered context carried into the prompt, the configured
+temperature, the model **not** being called when there is no context, and empty-question rejection
+(RAG); and the `/chat/ask` status codes (200/422/503) including whitespace-only and out-of-range
+`top_k` (chat API).
+
 Startup resilience check (Task 008, Qdrant unreachable): the lifespan logged
 `WARNING app.main Qdrant unavailable at startup; collection not ensured: Qdrant request failed: All connection attempts failed`
 and still initialised the app (`STARTUP_OK`).
@@ -212,8 +257,16 @@ Qdrant round-trip.
   that document are rolled back best-effort (a rollback that itself fails is logged, not raised).
 - **Document deletion counts first, then deletes** — Qdrant's delete reports completion, not an affected
   count, so `delete_by_metadata` counts matching points before deleting to return a truthful number.
-- **No RAG/answer endpoint** — retrieval is exposed (`/vector/search`), but there is no prompt assembly
-  or generation step.
+- **RAG is single-shot and non-streaming** — `POST /chat/ask` retrieves once (top-k) and calls the chat
+  model once; there is no re-querying, reranking, hybrid/keyword search, multi-hop or streaming. The
+  answer quality is bounded by the small local `qwen2.5:3b-instruct` model and by retrieval quality.
+- **Citations are whole-chunk references, not answer spans** — each returned source is a retrieved chunk
+  (document id, chunk index, score, point id, metadata); the model is instructed never to invent
+  citations, but the service does not verify that a specific sentence came from a specific chunk.
+- **No relevance threshold** — retrieval always returns up to `top_k` nearest chunks; a weakly-related
+  or empty-ish match is still passed as context. The model, not a score cutoff, decides insufficiency.
+- **No cross-document de-duplication or citation dedup** — overlapping chunks of the same document can
+  appear as separate sources.
 - `/health/ready` checks **Ollama only**; the Qdrant readiness probe (`QdrantClient.is_ready`) exists but
   is not yet wired into `/health/ready`. Postgres/Redis checks are pending until their clients exist.
 - No authentication; API binds `0.0.0.0` in the default config (dev-only).
@@ -224,21 +277,23 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 009** (text chunking + document ingestion, code + tests + docs) is complete,
-verified live, and **committed** as `3d9ffb7` (Task 009B) — **not pushed**. `qwen3:14b` (~9.3 GB, not
-approved) still occupies disk but was not touched.
+None blocking. **Task 010** (retrieval + RAG + `/chat/ask`, code + tests + docs) is complete and
+verified live, but is **uncommitted** (awaiting owner approval to commit). Task 009 (text chunking +
+document ingestion, code + tests + docs) is complete, verified live, and **pushed** (`3d9ffb7` feature +
+`e271845` docs). `qwen3:14b` (~9.3 GB, not approved) still occupies disk but was not touched.
 
 ## 10. What is implemented vs. tested vs. unverified (summary)
 
 - **Implemented + Tested (live):** settings/config, lifespan HTTP client, health endpoints, Ollama chat
   and 768-dim embeddings, the Qdrant REST client, the vector store service, the `/vector/*` API, the
-  startup collection bootstrap (Task 008A), and — from Task 009 — the text chunker, the document
-  ingestion service (chunk → embed → store with rollback) and the `/documents/*` API (ingest + delete),
-  all exercised against the real stack.
+  startup collection bootstrap (Task 008A), the text chunker, the document ingestion service
+  (chunk → embed → store with rollback) and the `/documents/*` API (Task 009), and — from Task 010 — the
+  retrieval service, the RAG service and the `/chat/ask` API (grounded answer + citations), all
+  exercised against the real stack.
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
-- **Not implemented:** external fetchers (GitHub/URL/file), background jobs (ARQ/Redis), RAG Q&A,
-  Postgres/Redis clients, agents.
+- **Not implemented:** external fetchers (GitHub/URL/file), background jobs (ARQ/Redis), reranking /
+  hybrid retrieval, streaming answers, Postgres/Redis clients, agents.
 
 ## 11. Git & remote status
 
@@ -247,12 +302,13 @@ approved) still occupies disk but was not touched.
 | Branch | `main` (tracks `origin/main`) |
 | Foundation commit | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (`chore: initialise AgentForge project foundation`) |
 | Handover commit | `81f55454613bd1c8e402f80de6cbf945f57f712c` (`docs: update AgentForge project handover and task history`) |
-| Vector-store commit | `5f3e29fc4c9044174412275362d6b54a38f1a0f4` (`feat(api): add Qdrant vector storage and /vector endpoints`) |
-| Docs commit | `dd397c62ca0fce7af6f8c8d2eeda0322cf13b5d4` (`docs: record verified Qdrant implementation`) |
+| Vector-store docs commit | `dd397c62ca0fce7af6f8c8d2eeda0322cf13b5d4` (`docs: record verified Qdrant implementation`) |
 | Ingestion commit | `3d9ffb7a1287d025fbf0663ab5a5893a34a8e06a` (`feat(api): add text chunking and /documents endpoints`) |
+| Ingestion docs commit | `e271845af543a8203f62e5a0368cb2508aa3ed39` (`docs: record verified document ingestion implementation`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `dd397c6` — local `main` is **1 commit ahead** (`3d9ffb7` in Task 009B, **not yet pushed**) |
+| Remote HEAD | `e271845` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
-The Task 008/008A/008D commits are pushed; **Task 009 is committed** as `3d9ffb7` in **Task 009B**
-(21 files: 13 modified + 8 new) — **not pushed**. The commit-hash doc updates made after committing are
-the remaining **uncommitted documentation change** left in the working tree.
+The Task 008/008A/008D commits and the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits are
+**pushed** to `origin/main`. **Task 010** (retrieval + RAG + `/chat/ask`) is implemented, verified live
+(85 passed, 0 skipped) and documented, but **not yet committed** — its 14 changed files plus its doc
+updates are the current uncommitted working-tree change.

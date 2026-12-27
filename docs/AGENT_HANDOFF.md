@@ -13,10 +13,12 @@ documentation URLs and uploaded files, index them locally, and answer questions 
 autonomous AI agents. All inference runs locally via Ollama — no API keys, no cloud bills.
 
 **Current stage:** Phase 1 (foundation) complete, plus Task 004 architectural corrections, Task 005
-model verification, Tasks 006/007/010 local-commit-and-push setup, **Task 008** (the first Phase 2
-dependency — Qdrant vector storage, verified live by **Task 008A**) and **Task 009** (text chunking +
-document ingestion: split → embed → store, with document-level delete, exposed at `/documents/*`).
-External fetchers (GitHub/URL/file) and background jobs have not started.
+model verification, Tasks 006/007/010-push local-commit-and-push setup, **Task 008** (the first Phase 2
+dependency — Qdrant vector storage, verified live by **Task 008A**), **Task 009** (text chunking +
+document ingestion: split → embed → store, with document-level delete, exposed at `/documents/*`) and
+**Task 010** (Retrieval-Augmented Generation: a retrieval service + a grounded-generation RAG service
+exposed at `POST /chat/ask`, with citations). External fetchers (GitHub/URL/file) and background jobs
+have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation) in free,
@@ -49,9 +51,9 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **67 passed, 0 skipped** (Task 009, live stack up — the live Ollama tests, the live
-  Qdrant round-trip and the live document-ingestion round-trip all ran). When Ollama/Docker are down the
-  live tests **skip** for that honest reason.
+- Backend tests: **85 passed, 0 skipped** (Task 010, live stack up — the live Ollama tests, the live
+  Qdrant round-trip, the live document-ingestion round-trip and the live RAG round-trip all ran). When
+  Ollama/Docker are down the live tests **skip** for that honest reason.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
   `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
   lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
@@ -60,12 +62,18 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   `app/services/ingestion.py` (`IngestionService`: chunk → embed → store, with rollback) and
   `app/routers/documents.py` (`POST /documents/ingest`, `DELETE /documents/{document_id}`). Chunk
   size/overlap come from `CHUNK_SIZE`/`CHUNK_OVERLAP` (defaults 800/100).
-- **The foundation, handover, vector-store and ingestion commits are on `main`.** `origin/main` is at
-  `dd397c6`; commits `9311346`, `81f5545`, `5f3e29f` and `dd397c6` are pushed to
-  `https://github.com/groot34/agentforge` (public).
-- **Task 009 is committed** as `3d9ffb7` (`feat(api): add text chunking and /documents endpoints`,
-  **Task 009B**) — local `main` is **1 commit ahead** of `origin/main` (**not pushed**). A post-commit
-  documentation update is left uncommitted.
+- **A RAG layer exists** and is **verified live**: `app/services/retrieval.py` (`RetrievalService`:
+  embed the question → filtered top-k search, reusing `VectorStore`/`generate_embedding`),
+  `app/services/rag.py` (`RagService`: controlled numbered prompt → grounded answer via the local
+  `qwen2.5:3b-instruct`, with `Citation`s built from the retrieved chunks — never fabricated) and
+  `app/routers/chat.py` (`POST /chat/ask`). Top-k / temperature come from `RAG_TOP_K` (default 4) and
+  `RAG_TEMPERATURE` (default 0.0). No context ⇒ a fixed "insufficient" answer, no model call.
+- **The foundation, handover, vector-store and ingestion commits are on `main` and pushed.**
+  `origin/main` is at `e271845`; commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7` and
+  `e271845` are on `https://github.com/groot34/agentforge` (public).
+- **Task 009 is committed and pushed** (`3d9ffb7` feature + `e271845` docs). **Task 010 is complete and
+  verified live but uncommitted** (its 14 code/test/doc files are the current working-tree change) — do
+  not commit or push without owner approval.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -89,9 +97,9 @@ uvicorn app.main:app --reload --port 8000
 ```
 Endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama only so far), the Task 008
 vector API (`POST /vector/points`, `POST /vector/search`, `GET /vector/points/{id}`,
-`DELETE /vector/points/{id}`) and the Task 009 document API (`POST /documents/ingest`,
-`DELETE /documents/{document_id}`). Vector and document endpoints require Qdrant running; ingestion also
-needs Ollama.
+`DELETE /vector/points/{id}`), the Task 009 document API (`POST /documents/ingest`,
+`DELETE /documents/{document_id}`) and the Task 010 RAG endpoint (`POST /chat/ask`). Vector, document and
+chat endpoints require Qdrant running; ingestion and chat also need Ollama (chat needs the chat model too).
 
 **Frontend:**
 ```powershell
@@ -107,7 +115,7 @@ npm run dev            # http://localhost:3000
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 67 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 85 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -116,9 +124,10 @@ npm run lint
 npx tsc --noEmit
 ```
 The **unit** tests (`test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
-`test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_documents_api.py`) use
-`httpx.MockTransport` and always run. The live integration tests (`test_ollama.py`, `test_qdrant_live.py`,
-`test_ingestion_live.py`) run when Ollama (and, for the Qdrant/ingestion ones, Qdrant) is up and the
+`test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_documents_api.py`,
+`test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use `httpx.MockTransport` and always run. The
+live integration tests (`test_ollama.py`, `test_qdrant_live.py`, `test_ingestion_live.py`,
+`test_rag_live.py`) run when Ollama (and, for the Qdrant/ingestion/RAG ones, Qdrant) is up and the
 approved models are installed; they skip only for that reason.
 **Report exactly what ran — never claim untested functionality works.**
 
@@ -135,10 +144,11 @@ approved models are installed; they skip only for that reason.
 
 ## 8. The currently approved task
 
-Task 009 (text chunking & document ingestion) is **complete, verified live and committed** as `3d9ffb7`
-(**not pushed**). See `docs/NEXT_TASK.md` for the next proposed task (Task 011 — file-upload ingestion
-source), which is **proposed and awaiting owner approval**. Do not begin it, commit, or push until it is
-approved.
+Task 010 (Retrieval-Augmented Generation) is **complete and verified live** (85 passed, 0 skipped) but
+**uncommitted** — do not commit or push without owner approval. Task 009 (text chunking & document
+ingestion) is complete, verified live and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task
+(Task 011 — file-upload ingestion source), which is **proposed and awaiting owner approval**. Do not begin
+it, commit, or push until it is approved.
 
 ## 9. How to update documentation after you finish
 

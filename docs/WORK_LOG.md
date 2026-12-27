@@ -332,4 +332,62 @@ One ruff **RUF007** (`zip(chunks, chunks[1:])` → `itertools.pairwise()`) was f
 
 ---
 
+## Task 010 — Retrieval-Augmented Generation (RAG)
+
+**Date:** 2026-12-27
+**Work completed:**
+- Refactored shared filter helpers to lower layers to compose retrieval without an import cycle:
+  `qdrant.py` now exposes a module-level `match_filter(key, value)` (replacing the static
+  `_match_filter`) and `QdrantClient.search(..., query_filter=None)` accepts an optional filter body;
+  `vector_store.py` owns the payload convention constant `DOCUMENT_ID_KEY` (moved out of
+  `ingestion.py`), so `ingestion.py` imports it from `vector_store` and `retrieval.py` can import both.
+- Added `app/services/retrieval.py`: `RetrievalService.retrieve(question, *, top_k=None, document_id=None)`
+  embeds the question (via the existing `VectorStore.search`, which reuses `generate_embedding`) and maps
+  the closest Qdrant hits into frozen `RetrievedChunk(point_id, score, text, document_id, chunk_index,
+  metadata)` records, stripping ingestion-owned payload keys into `metadata`. No generation here.
+- Added `app/services/rag.py`: `RagService.answer(question, *, top_k=None, document_id=None)` retrieves
+  chunks, builds a **controlled numbered prompt** (`build_prompt`), and calls the existing
+  `generate_response` with a strict `SYSTEM_PROMPT` (answer from the context only; say when it is
+  insufficient; never invent facts/citations). Returns `RagAnswer(answer, sources, model)` where
+  `sources` are `Citation` objects built from the **retrieved chunks** (never fabricated). When no chunks
+  are found the model is **not** called: a fixed `NO_CONTEXT_ANSWER` is returned with no sources.
+- Added `app/routers/chat.py`: thin `POST /chat/ask` with `AskRequest` (`question` non-empty via
+  `StringConstraints`, optional `top_k` 1–20, optional `document_id`) and `AskResponse`
+  (`answer`, `sources`, `model`); a `get_rag_service` dependency assembles vector store → retrieval → RAG
+  from the shared clients. Wired into `app/main.py`.
+- Extended `Settings` (`app/config.py`): `rag_top_k` (default **4**, 1–20) and `rag_temperature`
+  (default **0.0**). Added both to `.env.example` and `services/api/.env.example`.
+- Tests: `test_retrieval.py` (7), `test_rag.py` (4), `test_chat_api.py` (6, stub service incl. 200/422/503)
+  and the live `test_rag_live.py` (1, skips unless Qdrant + Ollama + both models are present). All unit
+  tests use `httpx.MockTransport`.
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, this entry
+  and the continuity files; created `docs/TASK_010_REPORT.md`.
+
+**Files created:** `services/api/app/services/retrieval.py`, `services/api/app/services/rag.py`,
+`services/api/app/routers/chat.py`, `services/api/tests/test_retrieval.py`,
+`services/api/tests/test_rag.py`, `services/api/tests/test_chat_api.py`,
+`services/api/tests/test_rag_live.py`, `docs/TASK_010_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/services/qdrant.py`, `services/api/app/services/vector_store.py`,
+`services/api/app/services/ingestion.py`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`,
+`.env.example`, `services/api/.env.example`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`,
+`docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest -q -rs`; `pytest tests/test_retrieval.py tests/test_rag.py
+tests/test_chat_api.py tests/test_rag_live.py -v`; `ruff check app tests`;
+`uvicorn app.main:app --host 127.0.0.1 --port 8010` + live HTTP calls (ingest / ask / delete / ask-empty);
+`curl`/`Invoke-RestMethod` against Qdrant to confirm cleanup.
+**Tests and results:** `pytest -q -rs` → **85 passed in 59.29s** (0 skipped — the live Ollama tests, the
+live Qdrant round-trip, the live document-ingestion round-trip and the new live RAG round-trip all ran).
+The 18 new tests pass (7 retrieval, 4 RAG, 6 chat API, 1 live). `ruff check app tests` →
+**All checks passed!** Live HTTP (port 8010): ingest → `rag-manual-1 chunks=2`; ask → `sources=2`, top
+citation `document_id=rag-manual-1 chunk_index=0 score=0.6851`, grounded answer; delete →
+`{"deleted":2}`; ask against the empty KB → `sources=0` + the fixed no-context answer; whitespace body →
+422. Cleanup: `agentforge_chunks` back to **0** points (`status=green points_count=0`).
+**Problems:** none with the implementation. Host port 8000 was again occupied by an unrelated local
+container, so the API was bound to `127.0.0.1:8010` for the HTTP checks (default-port deviation only).
+**Git commit:** none — the Task 010 code, tests and docs are **uncommitted**, awaiting owner approval
+(do not commit or push).
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -45,11 +45,14 @@ AgentForge/
 │       │   ├── routers/health.py   # /health, /health/ready
 │       │   ├── routers/vector.py   # /vector/* (upsert, search, retrieve, delete)
 │       │   ├── routers/documents.py # /documents/* (ingest, delete document)
+│       │   ├── routers/chat.py      # /chat/ask (RAG question answering)
 │       │   ├── services/ollama.py       # Direct Ollama HTTP integration
 │       │   ├── services/qdrant.py       # Thin Qdrant REST client
 │       │   ├── services/vector_store.py # Embed (Ollama) + store/search (Qdrant)
 │       │   ├── services/chunking.py     # Pure text chunker (size + overlap)
-│       │   └── services/ingestion.py    # Split → embed → store, with rollback
+│       │   ├── services/ingestion.py    # Split → embed → store, with rollback
+│       │   ├── services/retrieval.py    # Embed question → retrieve chunks (no generation)
+│       │   └── services/rag.py          # Retrieve → controlled prompt → grounded answer + citations
 │       └── tests/
 ├── infra/
 │   ├── docker-compose.yml    # Qdrant + Postgres + Redis
@@ -117,6 +120,12 @@ packed on word boundaries with trailing context carried forward, and each stored
 (`QDRANT_COLLECTION`, default `agentforge_chunks`) is created idempotently at startup (768 dims, Cosine).
 If Qdrant is down the API still starts; vector and document endpoints then return 503.
 
+Chat endpoint (Task 010; require Qdrant + Ollama running):
+
+- `POST /chat/ask` — Retrieval-Augmented Generation. Body: `question` (non-empty; whitespace-only is a 422), optional `top_k` (1–20, default `RAG_TOP_K`), optional `document_id`. Returns `{"answer", "sources", "model"}` where `sources` is a list of citations (`document_id`, `chunk_index`, `score`, `point_id`, `metadata`) built from the chunks actually retrieved — citations are never fabricated. When retrieval finds nothing, the model is **not** called and a fixed "insufficient context" answer is returned with an empty `sources` list.
+
+Retrieval and generation live in `services/retrieval.py` and `services/rag.py`; the route handler only validates input and shapes the response. A provider failure (Ollama/Qdrant) surfaces as **503**.
+
 ### 4. Frontend (Next.js)
 
 ```powershell
@@ -136,6 +145,7 @@ All variables are documented in `.env.example` (root) and `services/api/.env.exa
 - `OLLAMA_HOST`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBED_MODEL`, `OLLAMA_EMBED_DIM` — Ollama connection + vector width
 - `QDRANT_URL`, `QDRANT_COLLECTION`, `QDRANT_TIMEOUT_SECONDS` — API → Qdrant
 - `CHUNK_SIZE`, `CHUNK_OVERLAP` — document chunking (overlap must be smaller than size)
+- `RAG_TOP_K`, `RAG_TEMPERATURE` — chunks retrieved per question (1–20) and answer temperature
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
 - `NEXT_PUBLIC_API_URL` — frontend → backend URL
 - `POSTGRES_*`, `QDRANT_*`, `REDIS_*` — infrastructure ports/credentials
@@ -161,24 +171,26 @@ cd services\api
 The suite runs in two groups. **Always run (no services needed):** health-endpoint tests, the Ollama
 **unit** tests (`test_ollama_unit.py`), the Qdrant client unit tests (`test_qdrant_unit.py`), the
 vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`), the chunker tests
-(`test_chunking.py`), the ingestion-service tests (`test_ingestion.py`) and the document-API tests
-(`test_documents_api.py`) — all backed by `httpx.MockTransport`. **Conditional:** the live Ollama
-integration tests (`test_ollama.py`) run when Ollama is reachable and the models are pulled; the live
-vector round-trip (`test_qdrant_live.py`) and the live document-ingestion round-trip
-(`test_ingestion_live.py`) additionally need Qdrant reachable. Otherwise they **skip** for that honest
-reason.
+(`test_chunking.py`), the ingestion-service tests (`test_ingestion.py`), the document-API tests
+(`test_documents_api.py`), the retrieval-service tests (`test_retrieval.py`), the RAG-service tests
+(`test_rag.py`) and the chat-API tests (`test_chat_api.py`) — all backed by `httpx.MockTransport`.
+**Conditional:** the live Ollama integration tests (`test_ollama.py`) run when Ollama is reachable and
+the models are pulled; the live vector round-trip (`test_qdrant_live.py`), the live document-ingestion
+round-trip (`test_ingestion_live.py`) and the live RAG round-trip (`test_rag_live.py`) additionally need
+Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 009, Qdrant + Ollama up): **67 passed, 0 skipped** — the live Ollama
-tests, the live Qdrant round-trip and the live document-ingestion round-trip all ran. Earlier live run
-(Task 008A, same stack): **43 passed, 0 skipped**. Earlier, with services down (Task 008): **39 passed,
-4 skipped** (the live tests skipped for that honest reason).
+Latest verified live run (Task 010, Qdrant + Ollama up): **85 passed, 0 skipped** — the live Ollama
+tests, the live Qdrant round-trip, the live document-ingestion round-trip and the live RAG round-trip all
+ran. Earlier live run (Task 009, same stack): **67 passed, 0 skipped**. Earlier live run (Task 008A, same
+stack): **43 passed, 0 skipped**. Earlier, with services down (Task 008): **39 passed, 4 skipped** (the
+live tests skipped for that honest reason).
 
 ## Troubleshooting
 
 - **`docker compose up` fails on port bind** — another process owns the port. Check with `Get-NetTCPConnection -LocalPort <port> -State Listen`. Windows also reserves ranges (`netsh interface ipv4 show excludedportrange protocol=tcp`); pick ports outside them.
 - **`/health/ready` returns 503** — Ollama not running. Start it (`ollama serve` or launch the app).
 - **Ollama 404 on chat/embed** — model not pulled yet: `ollama pull <model>`.
-- **Vector/document endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`. Ingestion (`/documents/ingest`) also needs Ollama for embeddings.
+- **Vector/document/chat endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`. Ingestion (`/documents/ingest`) also needs Ollama for embeddings, and `/chat/ask` needs Ollama for both embeddings and the chat model.
 - **Slow responses** — expected with large models on GTX 1650. Use the recommended 3B chat model; see `docs/TECH_STACK.md`.
 - **Out of memory** — 16 GB is tight with everything running. Stop unused containers (`docker compose stop`) when not needed.
 

@@ -1,8 +1,9 @@
 # Next Task — Task 011: File-upload ingestion source
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Do not commit or push. Task 009 (text chunking & document ingestion) is complete, **verified live**, and
-**committed** as `3d9ffb7` (**not pushed**).
+Task 010 (retrieval + RAG + `POST /chat/ask`) is complete and **verified live** (85 passed, 0 skipped) but
+is **uncommitted** — do not commit or push. Task 009 (text chunking & document ingestion) is complete,
+verified live, and **pushed** (`3d9ffb7` feature + `e271845` docs).
 
 ---
 
@@ -54,7 +55,8 @@ network fetcher yet.
 - Oversize / disallowed-MIME / undecodable / empty uploads are rejected with a clear 4xx and leave **no**
   partial document in Qdrant.
 - `pytest -q` green; `ruff check app tests` clean; **no new dependency** without separate approval.
-- No GitHub API / URL crawler, no PDF/DOCX parsing, no ARQ/Redis jobs, no Postgres schema, no RAG.
+- No GitHub API / URL crawler, no PDF/DOCX parsing, no ARQ/Redis jobs, no Postgres schema, no changes to
+  the existing RAG pipeline.
 
 ## 6. Testing requirements
 
@@ -68,7 +70,8 @@ network fetcher yet.
 - No PDF/DOCX/Office parsing or any new parsing dependency without explicit approval.
 - No ARQ/Redis job queue, no Postgres tables.
 - No LangChain/LangGraph.
-- No RAG prompt generation or chat endpoint (Phase 3).
+- No changes to the RAG pipeline or `/chat/ask` (built in Task 010); uploaded documents flow through the
+  existing ingestion → retrieval → answer path unchanged.
 - Do not use `qwen3:14b`; do not add paid services.
 
 ## 8. Dependencies & blockers

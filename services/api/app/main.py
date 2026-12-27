@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.clients import create_http_client, create_qdrant_client
 from app.config import get_settings
-from app.routers import documents, health, vector
+from app.routers import chat, documents, health, vector
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantClient, QdrantError
 
@@ -94,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(vector.router)
     app.include_router(documents.router)
+    app.include_router(chat.router)
     return app
 
 

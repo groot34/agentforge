@@ -22,12 +22,9 @@ from app.config import Settings, get_settings
 from app.services.chunking import chunk_text
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantError
-from app.services.vector_store import VectorStore
+from app.services.vector_store import DOCUMENT_ID_KEY, VectorStore
 
 logger = logging.getLogger(__name__)
-
-# Payload key that groups the chunks of one document.
-DOCUMENT_ID_KEY = "document_id"
 
 
 @dataclass(frozen=True)

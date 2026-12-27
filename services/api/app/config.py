@@ -54,6 +54,11 @@ class Settings(BaseSettings):
             raise ValueError("chunk_overlap must be smaller than chunk_size")
         return self
 
+    # Retrieval-Augmented Generation (Task 010). `rag_top_k` chunk neighbours are
+    # retrieved per question and the chat model answers at `rag_temperature`.
+    rag_top_k: int = Field(default=4, ge=1, le=20)
+    rag_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]

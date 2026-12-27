@@ -173,3 +173,37 @@ an affected count. Routers stay thin and delegate to the service.
 "routers stay thin"). Word-packing with carried-over overlap gives stable, overlapping, source-ordered
 chunks without a tokenizer dependency. The rollback keeps a failed ingest from leaving a partially
 stored, undeletable-by-index document. Counting before delete avoids reporting a fabricated number.
+
+## 2026-12-27 — Grounded RAG prompt, chunk-derived citations, and a retrieval/generation split — Task 010
+
+**Context.** The answering half of the loop was missing: retrieval existed (`/vector/search`) but there was
+no prompt assembly or generation. Two things needed deciding: (A) how the retrieved context is turned into
+a prompt and an answer, and (B) where the seam between retrieval and generation sits so each is testable
+and HTTP handlers stay thin.
+**Decision.**
+- **Retrieval and generation are separate services.** `app/services/retrieval.py::RetrievalService` embeds
+  the question (reusing `VectorStore`/`generate_embedding` — no duplicated embedding logic) and returns
+  typed `RetrievedChunk` records (text, document id, chunk index, score, caller metadata); it does **no**
+  generation. `app/services/rag.py::RagService` composes it with the existing `generate_response` and owns
+  prompt-building and citations. `app/routers/chat.py` only validates input and shapes the response.
+- **A controlled, numbered prompt plus a strict system instruction.** `build_prompt` numbers the passages
+  (`[i] document_id=… chunk_index=…` + text) and the `SYSTEM_PROMPT` instructs the model to answer **only**
+  from the supplied context, to state clearly when the context is insufficient, and never to invent facts
+  or sources. `RAG_TEMPERATURE` defaults to **0.0** for deterministic, extractive answers.
+- **Citations are built from the retrieved chunks, never the model.** `RagAnswer.sources` are `Citation`
+  objects derived from the actual `RetrievedChunk`s (document id, chunk index, score, point id, metadata),
+  so the API can never surface a fabricated source.
+- **No-context short-circuit.** When retrieval returns nothing, the model is not called: a fixed
+  `NO_CONTEXT_ANSWER` is returned with an empty `sources` list (cheaper, and cannot hallucinate).
+- **Shared filter helper moved to the lower layer.** `match_filter(key, value)` now lives in
+  `app/services/qdrant.py` (was a private static method) and `DOCUMENT_ID_KEY` in
+  `app/services/vector_store.py` (was in `ingestion.py`); `VectorStore.search` gained a `document_id`
+  filter and `QdrantClient.search` an optional `query_filter`. This lets retrieval reuse one filter shape
+  and the one payload convention without an import cycle.
+**Rationale.** Separating retrieval from generation keeps each concern unit-testable (retrieval needs only
+embed + search mocks; RAG needs a chat mock) and keeps routers thin, consistent with the Task 008/009
+boundaries. A numbered, delimited context with a strict system prompt is the standard, dependency-free way
+to ground a small local model and to make "insufficient context" a first-class outcome. Deriving citations
+from retrieved chunks — rather than asking the model to cite — makes fabricated citations structurally
+impossible. The helper move removes duplication of the filter shape and the `document_id` convention
+without adding a dependency.

@@ -19,9 +19,14 @@ import httpx
 
 from app.config import Settings, get_settings
 from app.services.ollama import generate_embedding
-from app.services.qdrant import Point, QdrantClient, ScoredPoint
+from app.services.qdrant import Point, QdrantClient, ScoredPoint, match_filter
 
 logger = logging.getLogger(__name__)
+
+# Payload key that groups the chunks of one document. Lives here (the store's
+# payload convention) so both ingestion and retrieval can share it without an
+# import cycle.
+DOCUMENT_ID_KEY = "document_id"
 
 
 class VectorStore:
@@ -72,12 +77,25 @@ class VectorStore:
         await self._qdrant.upsert([point])
         return resolved_id
 
-    async def search(self, text: str, *, limit: int = 5) -> list[ScoredPoint]:
-        """Embed ``text`` and return the closest stored points."""
+    async def search(
+        self, text: str, *, limit: int = 5, document_id: str | None = None
+    ) -> list[ScoredPoint]:
+        """Embed ``text`` and return the closest stored points.
+
+        When ``document_id`` is given, the search is restricted to that
+        document's chunks via a Qdrant payload filter.
+        """
         embedding = await generate_embedding(
             text, settings=self._settings, client=self._http
         )
-        return await self._qdrant.search(embedding.vector, limit=limit)
+        query_filter = (
+            match_filter(DOCUMENT_ID_KEY, document_id)
+            if document_id is not None
+            else None
+        )
+        return await self._qdrant.search(
+            embedding.vector, limit=limit, query_filter=query_filter
+        )
 
     async def retrieve(self, point_ids: list[str | int]) -> list[dict[str, Any]]:
         """Return stored points (id + payload) for the given ids."""

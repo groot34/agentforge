@@ -48,6 +48,15 @@ class ScoredPoint:
     payload: dict[str, Any] = field(default_factory=dict)
 
 
+def match_filter(key: str, value: Any) -> dict[str, Any]:
+    """Build a Qdrant filter matching points whose payload ``key`` equals ``value``.
+
+    Shared by count, filter-delete and filtered search so the filter shape lives
+    in exactly one place.
+    """
+    return {"must": [{"key": key, "match": {"value": value}}]}
+
+
 class QdrantClient:
     """Minimal async wrapper around the Qdrant REST API for one collection."""
 
@@ -188,12 +197,23 @@ class QdrantClient:
         *,
         limit: int = 5,
         with_payload: bool = True,
+        query_filter: dict[str, Any] | None = None,
     ) -> list[ScoredPoint]:
-        """Return the ``limit`` closest points to ``vector`` by cosine similarity."""
+        """Return the ``limit`` closest points to ``vector`` by cosine similarity.
+
+        ``query_filter`` is an optional Qdrant filter (see :func:`match_filter`)
+        that restricts the search to a subset of points.
+        """
         if limit < 1:
             raise ValueError("limit must be >= 1")
         self._validate_vector(vector)
-        body = {"vector": vector, "limit": limit, "with_payload": with_payload}
+        body: dict[str, Any] = {
+            "vector": vector,
+            "limit": limit,
+            "with_payload": with_payload,
+        }
+        if query_filter is not None:
+            body["filter"] = query_filter
         resp = await self._send(
             "POST", f"/collections/{self._collection}/points/search", json=body
         )
@@ -236,14 +256,9 @@ class QdrantClient:
         self._ensure_ok(resp, "delete")
         return len(ids)
 
-    @staticmethod
-    def _match_filter(key: str, value: Any) -> dict[str, Any]:
-        """Build a Qdrant filter matching points whose ``key`` equals ``value``."""
-        return {"must": [{"key": key, "match": {"value": value}}]}
-
     async def count(self, *, key: str, value: Any) -> int:
         """Return the number of points whose payload ``key`` equals ``value``."""
-        body = {"filter": self._match_filter(key, value), "exact": True}
+        body = {"filter": match_filter(key, value), "exact": True}
         resp = await self._send(
             "POST", f"/collections/{self._collection}/points/count", json=body
         )
@@ -254,7 +269,7 @@ class QdrantClient:
 
     async def delete_where(self, *, key: str, value: Any) -> None:
         """Delete every point whose payload ``key`` equals ``value``."""
-        body = {"filter": self._match_filter(key, value)}
+        body = {"filter": match_filter(key, value)}
         resp = await self._send(
             "POST",
             f"/collections/{self._collection}/points/delete",
