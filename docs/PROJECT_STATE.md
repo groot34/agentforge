@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 014 — Qdrant readiness integrated into `/health/ready`; Ollama + Qdrant both probed; **not committed**).
+**Last updated:** 2026-12-27 (Task 015 — asynchronous ingestion via ARQ/Redis: dedicated worker, `/jobs/*` submit + status endpoints, Redis readiness check, `arq`+`redis` dependency; **not committed** — plus a post-implementation reliability review that fixed a zero-progress GitHub false-`complete`, suite now 323 passed).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -33,8 +33,16 @@ text/code files with an extension allowlist plus excluded-directory and lockfile
 (`app/services/github_fetch.py`), then fetches each raw file body — **approved GitHub hosts only**
 (`api.github.com` / `raw.githubusercontent.com`), every hop validated and **IP-pinned through the same
 Task 012 SSRF guard** and bounded by file-count / per-file / total-size caps — and feeds each file through
-the same `IngestionService` as its own document with authoritative provenance metadata. Background jobs
-(and multi-page crawling) have **not** started yet.
+the same `IngestionService` as its own document with authoritative provenance metadata. **Task 014** wired
+the vector store into operations: `GET /health/ready` probes Ollama **and** Qdrant with a per-dependency
+status and a bounded timeout. **Task 015** makes ingestion **asynchronous**: a dedicated **ARQ worker**
+(`app/worker.py`) consumes jobs from the existing Redis and runs the *same* ingestion services (via the
+shared `app/services/ingest_tasks.py` composition); `POST /jobs/ingest/url` and `POST /jobs/ingest/github`
+validate a request, enqueue it with a deterministic dedupe job id and return **202**, while
+`GET /jobs/{job_id}` reports `queued`/`running`/`complete`/`failed`/`not_found` with a sanitised result or
+error; `/health/ready` now also probes Redis (the broker). The synchronous `/documents/*` endpoints are
+unchanged. Uploaded file bytes and raw text are **not** queued (uploads stay synchronous), and multi-page
+crawling has **not** started.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -56,6 +64,7 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Ollama input/response validation, embedding-dimension contract | Implemented, Tested (unit mocked + live) |
 | Backend | `GET /health` (liveness; never contacts a dependency) | Implemented, Tested |
 | Backend | `GET /health/ready` (readiness; probes Ollama **and** Qdrant, per-dependency status, 503 if either down) | Implemented, Tested (unit mocked) + **Verified live** (Task 014) |
+| Backend | `GET /health/ready` also probes **Redis** (the background job broker) with a bounded timeout and per-dependency status | Implemented, Tested (unit mocked) + **Verified live** (Task 015) |
 | Backend | Qdrant REST client (`app/services/qdrant.py`) with lifecycle wiring | Implemented, **Verified live** (Task 008A unit + live round-trip) |
 | Backend | Vector store service (`app/services/vector_store.py`): embed + store/search | Implemented, **Verified live** (Task 008A) |
 | Backend | Vector API (`/vector/*`): upsert, search, retrieve, delete | Implemented, **Verified live** via real HTTP (Task 008A) |
@@ -72,6 +81,11 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | URL API (`POST /documents/url`): fetch → extract → ingest with 400/413/415/422/502 rejection | Implemented, **Verified live** via real HTTP (Task 012) |
 | Backend | GitHub fetch/selection (`app/services/github_fetch.py`): strict repo-reference parsing, ref→SHA resolution, recursive tree listing + extension/dir/lockfile selection, guarded per-file fetch (approved GitHub hosts, IP-pinned via `url_fetch`) | Implemented, Tested (unit, mocked GitHub API + DNS) |
 | Backend | GitHub API (`POST /documents/github`): per-file ingest with authoritative provenance metadata + processed/skipped/failed summary | Implemented, **Verified live** via real HTTP (Task 013) |
+| Backend | ARQ worker (`app/worker.py`): Redis-backed background ingestion for URL + GitHub, worker lifecycle, bounded concurrency/timeout/retries | Implemented, **Verified live** (Task 015 live e2e job) |
+| Backend | Job submission API (`POST /jobs/ingest/url`, `POST /jobs/ingest/github`): validate → enqueue → `202` + job id, deterministic dedupe | Implemented, Tested (unit, mocked Redis/ARQ) |
+| Backend | Job status API (`GET /jobs/{job_id}`): sanitised `queued`/`running`/`complete`/`failed`, 404 unknown/expired, 503 on Redis down | Implemented, Tested (unit) + **Verified live** (Task 015) |
+| Backend | Shared fetch→ingest composition (`app/services/ingest_tasks.py`) reused by sync routes and the worker | Implemented, Tested (unit) |
+| Backend | Redis/ARQ pool (`app/clients.py`): `build_redis_settings`, `create_redis_pool`, `get_redis_pool` | Implemented, **Verified live** (Task 015) |
 | Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
@@ -96,12 +110,14 @@ AgentForge/
 ├── services/
 │   └── api/                      # FastAPI (Python 3.12)
 │       ├── app/
-│       │   ├── main.py           # app factory + lifespan (HTTP + Qdrant clients, collection bootstrap)
+│       │   ├── main.py           # app factory + lifespan (HTTP + Qdrant + Redis/ARQ clients, collection bootstrap)
 │       │   ├── config.py         # pydantic-settings
-│       │   ├── clients.py        # shared httpx client + Qdrant client factories & dependencies
+│       │   ├── clients.py        # shared httpx client + Qdrant client + Redis/ARQ pool factories & dependencies
+│       │   ├── worker.py         # ARQ WorkerSettings + background ingest jobs (Task 015)
 │       │   ├── routers/health.py # /health, /health/ready
 │       │   ├── routers/vector.py # /vector/* (upsert, search, retrieve, delete)
 │       │   ├── routers/documents.py # /documents/* (ingest, upload, url, github, delete document)
+│       │   ├── routers/jobs.py   # /jobs/* (async ingest submission + status, Task 015)
 │       │   ├── routers/chat.py   # /chat/ask (RAG question answering)
 │       │   └── services/
 │       │       ├── ollama.py       # generate_response(), generate_embedding()
@@ -109,12 +125,14 @@ AgentForge/
 │       │       ├── vector_store.py # VectorStore (embed + store/search/delete) + DOCUMENT_ID_KEY
 │       │       ├── chunking.py     # chunk_text() (pure: size + overlap)
 │       │       ├── ingestion.py    # IngestionService (chunk → embed → store + rollback)
+│       │       ├── ingest_tasks.py # shared fetch→ingest composition (sync routes + worker)
 │       │       ├── uploads.py      # extract_text() (fail-closed upload policy + decode)
 │       │       ├── url_fetch.py    # SSRF guard + fetch_text() (resolve-validate, bounded redirects, HTML→text)
 │       │       ├── github_fetch.py # GitHub repo parse/select/guarded fetch (reuses url_fetch) + GitHubError
+│       │       ├── queue.py        # ARQ enqueue/status wrapper (dedupe ids + sanitised view) + QueueError
 │       │       ├── retrieval.py    # RetrievalService (embed question → filtered top-k chunks)
 │       │       └── rag.py          # RagService (retrieve → prompt → grounded answer + citations)
-│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, url_fetch, github_fetch, documents, retrieval, rag, chat (unit + live)
+│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, url_fetch, github_fetch, documents, jobs, worker, retrieval, rag, chat (unit + live)
 │       ├── pyproject.toml
 │       └── .env.example
 ├── infra/
@@ -132,6 +150,8 @@ AgentForge/
 | Pydantic / pydantic-settings | `>=2.7,<3.0` / `>=2.3,<3.0` |
 | httpx / uvicorn | `>=0.27,<1.0` / `>=0.30,<1.0` (uvicorn[standard]) |
 | python-multipart | `>=0.0.9,<1.0` (added in Task 011 for `multipart/form-data` uploads) |
+| arq | `>=0.26,<1.0` (added in Task 015 for the Redis background job queue) |
+| redis | `>=5.0,<6.0` (added in Task 015; ARQ's own Redis transport dependency) |
 | Node.js / npm | 24.12.0 / 10.8.0 |
 | Next.js / React | 16.5.1 / 19.3.1 |
 | TypeScript / Tailwind CSS | 5.x / 4.3.3 |
@@ -155,6 +175,11 @@ Task 013 added **no dependency**: the GitHub fetcher (`app/services/github_fetch
 library (`re`, `json`, `dataclasses`, `urllib.parse`) and reuses the existing `url_fetch` guard
 (`validate_url` / `pinned_target` / `read_limited`) + `decode_body` and the shared `httpx` client; the
 optional `GITHUB_TOKEN` (public repositories need none) is a `pydantic` `SecretStr`, never logged.
+Task 014 added **no dependency** (the Redis check would come with Task 015). Task 015 added **two**
+dependencies — **`arq`** (the async background-job framework on Redis, already on the approved stack in
+`AGENTS.md` §3) and **`redis`** (ARQ's own transport client, which ARQ requires) — explicitly approved by
+the owner and recorded in `docs/DECISIONS.md`. No Celery/RQ/Dramatiq, no scheduler, no monitoring
+dependency, and no new infrastructure: the worker reuses the existing Redis container.
 
 ## 5. Model installation status
 
@@ -175,7 +200,12 @@ Docker Compose (`infra/docker-compose.yml`), all bound to `127.0.0.1`:
 |---|---|---|
 | `agentforge-postgres` | **15432** → 5432 | healthy (confirmed Task 008A) |
 | `agentforge-qdrant` | 6333 (HTTP), 6334 (gRPC) | healthy — `/readyz` → `all shards are ready` (Task 008A) |
-| `agentforge-redis` | 6379 | healthy (confirmed Task 008A) |
+| `agentforge-redis` | 6379 | healthy (confirmed Task 008A) — now backs the ARQ job queue (Task 015) |
+
+Redis is bound to IPv4 `127.0.0.1:6379` only; because Windows resolves `localhost` to `::1` first, the
+default `REDIS_URL` uses `127.0.0.1` (see `docs/DECISIONS.md`, Task 015). The ARQ **worker** is a separate
+process the developer starts manually (`python -m arq app.worker.WorkerSettings`); Docker Compose does
+**not** start it.
 
 Ollama listens on `127.0.0.1:11434` (native, not containerised) — version `0.34.4`, confirmed reachable
 in Task 008A. The FastAPI API (`:8000`) and Next.js web (`:3000`) are **not** started by the
@@ -183,6 +213,47 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live run — Task 015, 2026-12-27 (Redis + Qdrant + Ollama up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+319 passed in 59.97s
+```
+
+- **319 passed, 0 skipped** (+30 vs. Task 014's 289; all the live Ollama/Qdrant/ingestion/RAG/upload/
+  GitHub round-trips ran). `ruff check app tests` → **All checks passed!**
+- New coverage: `tests/test_worker.py` **13** tests (the ARQ worker coroutines with a mocked ingestion /
+  fetch layer — success, permanent-validation `failed` result *not* retried, transient upstream failure
+  mapped to `arq.Retry`, unexpected-exception propagation, and the URL/GitHub summary shapes) and
+  `tests/test_jobs_api.py` **15** tests (the `/jobs/*` routes via `ASGITransport` with a stubbed queue —
+  `202` + `deduplicated` flag, deterministic dedupe id, validation-before-enqueue 422s, `404` on unknown
+  job, `503` when the queue is unavailable, and asserting **no** ingestion occurs on a rejected request).
+  `tests/test_health.py` gained 2 tests for the new **Redis** readiness check (ok + unavailable → 503).
+- A real end-to-end job was run against the live stack (real Redis + a real ARQ worker in `burst` mode +
+  real Ollama embeddings + a real Qdrant write; only the untrusted external fetch was mocked). Verbatim
+  output:
+
+```
+collection ensured: False
+submitted: ingest_url:b7e931ead19049a6325257d490ec5a86 created: True
+status: complete
+result: {'status': 'complete', 'source': 'url', 'document_id': 'live-e2e-015', 'chunks': 1}
+error: None
+cleanup removed chunks: 1
+```
+
+- During that live check the default `REDIS_URL` was found to hang on Windows (`localhost` → `::1` while
+  Docker Redis is IPv4-only); the default was changed to `redis://127.0.0.1:6379/0` in `config.py` and both
+  `.env.example` files, and the check then passed. Recorded in `docs/DECISIONS.md`.
+- A post-implementation **reliability review** (2026-12-27) fixed one defect: a **zero-progress GitHub
+  job** (0 files ingested, ≥1 failed — e.g. a total Ollama/Qdrant outage) previously returned a false
+  `complete`; it now raises `arq.Retry` (bounded by `job_max_tries`), while a partial run (≥1 file) still
+  completes. ARQ's real dedup / retry / retention semantics were confirmed against the installed package
+  source (`arq/connections.py`, `arq/worker.py`). Four regression tests were added
+  (`tests/test_worker.py`, `tests/test_jobs_api.py`); the full suite is now
+  **`323 passed in 62.96s`** (0 skipped) and `ruff` is clean. See `docs/TASK_015_REPORT.md` §15.
 
 ### Live run — Task 014, 2026-12-27 (all services up)
 
@@ -432,11 +503,15 @@ Qdrant round-trip.
 
 ## 8. Known limitations (honest)
 
-- **No background job queue** — an ARQ/Redis job queue does not exist; every ingestion *source* runs
-  synchronously in the request. Ingestion *sources* that **do** exist: `POST /documents/github` (public
+- **Async ingestion covers URL and GitHub only** — `POST /jobs/ingest/url` and `POST /jobs/ingest/github`
+  queue a job on Redis; **direct text** (`/documents/ingest`) and **uploaded files**
+  (`/documents/upload`) remain **synchronous** (uploaded bytes and raw text are deliberately not sent
+  through Redis, so job arguments stay small). Ingestion *sources*: `POST /documents/github` (public
   GitHub repository, Task 013), `POST /documents/url` (single documentation URL, Task 012),
   `POST /documents/upload` (text-like file, Task 011) and `POST /documents/ingest` (raw text, Task 009);
-  text can also be submitted directly to `/vector/points`.
+  text can also be submitted directly to `/vector/points`. The **ARQ worker is a separate process** — the
+  API does not start it, and Docker Compose does not either; a queued job does not run until a worker is
+  running.
 - **GitHub ingestion is synchronous, single-request and bounded** — `POST /documents/github` lists a
   repository, fetches and ingests up to `GITHUB_MAX_FILES` (default 200) supported files in one request;
   a repository with more files than the cap drops the extras at the cap, reported via
@@ -497,12 +572,24 @@ Qdrant round-trip.
   or empty-ish match is still passed as context. The model, not a score cutoff, decides insufficiency.
 - **No cross-document de-duplication or citation dedup** — overlapping chunks of the same document can
   appear as separate sources.
-- `/health/ready` now checks **Ollama and Qdrant** (each with a 5 s timeout, per-dependency status under
-  `checks`, 503 if either is unavailable); the Qdrant probe reuses `QdrantClient.is_ready()`. Postgres/Redis
-  checks are still pending until their clients exist.
+- `/health/ready` checks **Ollama, Qdrant and Redis** (each with a 5 s timeout, per-dependency status under
+  `checks`, 503 if any is unavailable); the Qdrant probe reuses `QdrantClient.is_ready()` and the Redis
+  probe pings the ARQ pool. A Postgres check is still pending until its client exists.
 - Readiness is **probe-based, not deep**: the Ollama check hits `/api/version` (live process, not a model
   call) and the Qdrant check hits `/readyz` (store reachable) — neither verifies that a specific model is
   pulled or that the target collection exists, so a reachable-but-unconfigured dependency still reports ok.
+  The Redis check confirms the **broker is reachable** (jobs can be enqueued); it does **not** verify that
+  an ARQ **worker** is running, so readiness can be green while submitted jobs sit `queued`. Worker
+  availability is a separate concern and is not conflated with Redis availability.
+- **Job status lives only in Redis (ARQ's result store), with no Postgres job table** — a finished job stays
+  pollable for `JOB_RESULT_RETENTION_SECONDS` (default 1 h) and then returns `404`; there is **no
+  cancellation, progress reporting or long-term job history**. Delivery is **at-least-once**, not
+  exactly-once: a worker crash mid-job can re-run it, so a job is re-entrant by design (deterministic
+  document ids make a re-run replace, not duplicate, a document). No multi-step pipelines, no job
+  priorities, no scheduled jobs.
+- **The dedupe id is deterministic, not a lock** — re-submitting the *same* source+arguments while its job
+  or result still exists is deduplicated (the response says `deduplicated: true`), but once the result
+  expires a later identical submission starts a fresh job; dedupe is best-effort, not a mutex.
 - No authentication; API binds `0.0.0.0` in the default config (dev-only).
 - No Dockerfiles / application containers (planned for a later phase).
 - Chat was validated with a short prompt only; long-context and streaming behaviour are untested.
@@ -511,10 +598,18 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 014** (Qdrant readiness integrated into `GET /health/ready` — the readiness probe now
+None blocking. **Task 015** (asynchronous ingestion via ARQ/Redis: a dedicated worker `app/worker.py`, the
+shared `app/services/ingest_tasks.py` composition, the `/jobs/*` submit + status endpoints
+(`app/services/queue.py`, `app/routers/jobs.py`), a Redis readiness check, the deterministic dedupe job id
+and the `arq`+`redis` dependency; code + tests + docs, plus the Windows `localhost`→`127.0.0.1` Redis
+default fix, and a post-implementation reliability review that fixed a zero-progress GitHub
+false-`complete` and added 4 regression tests)
+is complete and verified **live** (319 passed, 0 skipped, plus a real end-to-end job run; **323 passed**
+after the reliability review) — **not committed**.
+**Task 014** (Qdrant readiness integrated into `GET /health/ready` — the readiness probe now
 checks Ollama **and** Qdrant with a per-dependency status and a bounded 5 s timeout, reusing
 `QdrantClient.is_ready`; `/health` stays a dependency-free liveness probe; code + tests + docs)
-is complete and verified live (289 passed, 0 skipped) — **not committed**.
+is complete, verified live (289 passed, 0 skipped) and **published** (`d563635` feature + `13a7709` docs).
 **Task 013** (GitHub repository ingestion source: `POST /documents/github` +
 `app/services/github_fetch.py` with strict reference parsing, ref→SHA resolution, tree listing + file
 selection and guarded per-file fetch reusing the Task 012 SSRF guard; code + tests + docs, plus a
@@ -548,10 +643,15 @@ approved) still occupies disk but was not touched.
   **Task 013** adds the GitHub fetcher/selector (`app/services/github_fetch.py`, unit-tested with a mocked
   GitHub API + mocked DNS, reusing the same `url_fetch` SSRF guard and approved-host allowlist) and the
   `POST /documents/github` API (verified live against a real public repository by the live round-trip test).
+  **Task 015** adds the Redis/ARQ pool (`app/clients.py`), the shared fetch→ingest composition
+  (`app/services/ingest_tasks.py`), the ARQ worker + background jobs (`app/worker.py`), the queue wrapper
+  (`app/services/queue.py`) and the `/jobs/*` API (`app/routers/jobs.py`) — the unit tests mock Redis/ARQ
+  and the whole path was **verified live** with a real end-to-end job; `/health/ready` now also probes Redis.
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
-- **Not implemented:** background jobs (ARQ/Redis), multi-page crawling, PDF/DOCX ingestion,
-  reranking / hybrid retrieval, streaming answers, Postgres/Redis clients, agents.
+- **Not implemented:** multi-page crawling, PDF/DOCX ingestion, reranking / hybrid retrieval, streaming
+  answers, the Postgres client, agents, job cancellation/progress, and async ingestion for text/upload
+  (only URL and GitHub are queued).
 
 ## 11. Git & remote status
 
@@ -571,8 +671,10 @@ approved) still occupies disk but was not touched.
 | URL docs commit | `d95b0d0ed813addd28316724c4ecd96c8d553e92` (`docs: record Task 012 URL ingestion and SSRF hardening`) |
 | GitHub commit | `ab5b8b8` (`feat(api): add GitHub repository ingestion`) |
 | GitHub docs commit | `92cfd741e748e6f8e25f1e64ad6bf833aa284d45` (`docs: record Task 013 GitHub ingestion and versioning`) |
+| Readiness commit | `d563635` (`feat(api): include Qdrant in readiness checks`) |
+| Readiness docs commit | `13a7709` (`docs: record Task 014 readiness integration`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `92cfd74` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `13a7709` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C), the **Task 011** feature
@@ -581,8 +683,12 @@ and the **Task 013** feature (`ab5b8b8`) + docs (`92cfd74`) commits
 are **pushed** to `origin/main` (remote HEAD `92cfd74`; local `main` in sync). **Task 014** (Qdrant
 readiness integrated into `GET /health/ready` — Ollama **and** Qdrant probed with a per-dependency status
 and a 5 s timeout, reusing `QdrantClient.is_ready`; `/health` kept as a dependency-free liveness probe) is
-implemented, verified live (289 passed, 0 skipped) and documented but **not committed** — the working tree
-holds the uncommitted Task 014 change set (`services/api/app/routers/health.py`,
-`services/api/app/services/qdrant.py`, `services/api/tests/test_health.py`,
-`services/api/tests/test_qdrant_unit.py`, plus these Task 014 documentation updates). Nothing was committed
-or pushed by this task.
+implemented, verified live (289 passed, 0 skipped) and **published** (`d563635` feature + `13a7709` docs;
+remote HEAD is now `13a7709` and local `main` is in sync with `origin/main`). **Task 015**
+(asynchronous ingestion via ARQ/Redis — the worker `app/worker.py`, the shared composition
+`app/services/ingest_tasks.py`, the queue wrapper `app/services/queue.py`, the `/jobs/*` API
+`app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`, the Redis readiness check, the config/job
+settings, the `arq`+`redis` dependency, plus the `localhost`→`127.0.0.1` Redis default fix) is
+implemented, verified **live** (319 passed, 0 skipped + a real end-to-end job) and documented but **not
+committed**. The working tree holds the uncommitted Task 015 change set; nothing was committed or pushed by
+this task.

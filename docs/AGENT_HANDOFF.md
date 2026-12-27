@@ -26,8 +26,11 @@ immutable commit, lists its tree over the GitHub REST API, selects text/code fil
 through the same ingestion service — **approved GitHub hosts only**, reusing the Task 012 SSRF guard), plus
 **Task 014** (Qdrant readiness integration: `GET /health/ready` now probes Ollama **and** Qdrant with a
 per-dependency status and a bounded timeout, reusing `QdrantClient.is_ready`; `GET /health` stays a
-dependency-free liveness probe).
-Background jobs (and multi-page crawling) have not started.
+dependency-free liveness probe) and **Task 015** (asynchronous ingestion: a dedicated **ARQ worker** on the
+existing Redis runs **URL** and **GitHub** ingestion as background jobs submitted at
+`POST /jobs/ingest/url` / `POST /jobs/ingest/github` and polled at `GET /jobs/{job_id}`; the worker reuses
+the same `IngestionService` via `app/services/ingest_tasks.py`; `/health/ready` also probes Redis).
+Multi-page crawling and async ingestion for raw text/uploaded files have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation) in free,
@@ -60,10 +63,10 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **282 passed, 0 skipped** (Task 013 + its reliability/security and versioning reviews,
-  live stack up — the live Ollama tests, the live Qdrant round-trip, the live document-ingestion round-trip,
-  the live RAG round-trip, the live upload round-trip and the live GitHub round-trip all ran). When
-  Ollama/Docker are down the live tests **skip** for that honest reason.
+- Backend tests: **319 passed, 0 skipped** (Task 015, live stack up — the live Ollama tests, the live
+  Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip, the live upload
+  round-trip and the live GitHub round-trip all ran). When Ollama/Docker are down the live tests **skip**
+  for that honest reason.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
   `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
   lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
@@ -124,13 +127,29 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   tree is refused (502, incomplete knowledge is never ingested). Rate limit → 503, invalid reference → 400,
   not found → 404, upstream → 502, oversize file → 413 (that file is skipped). `GITHUB_TOKEN` is optional
   (public repos need none) and held as a `SecretStr`. **No new dependency.**
-- **The foundation, handover, vector-store, ingestion and RAG commits are on `main`.** Commits
+- **An async ingestion job queue exists** and is **verified live** (Task 015): a dedicated **ARQ worker**
+  (`app/worker.py`) consumes jobs from the existing Redis and runs the *same* `IngestionService` as the
+  synchronous routes through the shared `app/services/ingest_tasks.py` composition. `POST /jobs/ingest/url`
+  and `POST /jobs/ingest/github` validate the request, enqueue a job with a **deterministic dedupe id**
+  (`services/queue.py`) and return **202** `{"job_id", "status": "queued", "deduplicated"}`;
+  `GET /jobs/{job_id}` returns a sanitised `{"job_id", "status", "result", "error"}` with `status` one of
+  `queued`/`running`/`complete`/`failed` (`404` unknown/expired, `503` Redis down). Only **URL** and
+  **GitHub** are queued — raw text and uploaded files stay synchronous (so Redis job args stay small, and
+  no file bytes or tokens go through Redis). Failure semantics: a permanent validation error → a controlled
+  `failed` result (never retried); a transient upstream failure → `arq.Retry` for a bounded number of
+  attempts; unexpected exceptions propagate (recorded failed, not retried). Delivery is **at-least-once**,
+  not exactly-once. Added dependencies: **`arq`** and **`redis`** (see `docs/DECISIONS.md`). The **worker
+  is a separate process** (`python -m arq app.worker.WorkerSettings` in `services/api`) — start it next to
+  the API; a queued job does not run without it. `REDIS_URL` must be `redis://127.0.0.1:6379/0` (not
+  `localhost`) on Windows.
+- **The foundation, handover, vector-store, ingestion, RAG and GitHub commits are on `main`.** Commits
   `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`, `e8da3b0`,
-  `c9fe25d`, `d35efa7` and `d95b0d0` are on `https://github.com/groot34/agentforge` (public); local `main`
-  is **in sync** with `origin/main` (remote HEAD `d95b0d0`).
-- **Tasks 009, 010, 011 and 012 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`,
-  `e8da3b0`+`c9fe25d`, `d35efa7`+`d95b0d0`). **Task 013 is complete and verified live but not committed** —
-  the workspace holds the Task 013 change set.
+  `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`, `d563635` and `13a7709` are on
+  `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with `origin/main`
+  (remote HEAD `13a7709`).
+- **Tasks 009–014 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`,
+  `e8da3b0`+`c9fe25d`, `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`). **Task 015 is
+  complete and verified live but not committed** — the workspace holds the Task 015 change set.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -153,15 +172,20 @@ pip install pytest pytest-asyncio ruff
 uvicorn app.main:app --reload --port 8000
 ```
 Endpoints: `GET /health` (liveness — never contacts a dependency), `GET /health/ready` (readiness — probes
-**Ollama and Qdrant**, per-dependency status, 503 if either is down), the Task 008
+**Ollama, Qdrant and Redis**, per-dependency status, 503 if any is down), the Task 008
 vector API (`POST /vector/points`, `POST /vector/search`, `GET /vector/points/{id}`,
 `DELETE /vector/points/{id}`), the Task 009 document API (`POST /documents/ingest`,
 `DELETE /documents/{document_id}`), the Task 011 upload endpoint (`POST /documents/upload`, multipart),
 the Task 012 URL endpoint (`POST /documents/url`, JSON), the Task 013 GitHub endpoint
-(`POST /documents/github`, JSON) and the Task 010 RAG endpoint (`POST /chat/ask`).
+(`POST /documents/github`, JSON), the Task 010 RAG endpoint (`POST /chat/ask`) and the Task 015 job
+endpoints (`POST /jobs/ingest/url`, `POST /jobs/ingest/github`, `GET /jobs/{job_id}`).
 Vector, document, upload, URL, GitHub and chat endpoints require Qdrant running; ingestion, upload, URL,
 GitHub and chat also need Ollama (chat needs the chat model too); the URL and GitHub endpoints additionally
-need outbound network (GitHub needs it for `api.github.com` / `raw.githubusercontent.com`).
+need outbound network (GitHub needs it for `api.github.com` / `raw.githubusercontent.com`). The job
+endpoints need **Redis**; the queued URL/GitHub jobs also need a running **ARQ worker** to actually execute
+(`.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings` in `services/api` — a separate process next
+to the API; without it a submitted job stays `queued`). Redis must be reachable at
+`redis://127.0.0.1:6379/0` (use `127.0.0.1`, not `localhost`, on Windows).
 
 **Frontend:**
 ```powershell
@@ -178,7 +202,7 @@ be running for `/health/ready`; readiness is 503 if either is unavailable.
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 289 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 319 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -189,8 +213,9 @@ npx tsc --noEmit
 The **unit** tests (`test_health.py`, `test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
 `test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_url_fetch.py`,
 `test_github_fetch.py`, `test_documents_api.py`, `test_documents_url_api.py`, `test_documents_github_api.py`,
-`test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use `httpx.MockTransport` (the URL and GitHub tests
-also mock DNS) and always run. The
+`test_jobs_api.py`, `test_worker.py`, `test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use
+`httpx.MockTransport` (the URL and GitHub tests
+also mock DNS; the job tests mock Redis/ARQ) and always run. The
 live integration tests (`test_ollama.py`, `test_qdrant_live.py`, `test_ingestion_live.py`,
 `test_upload_live.py`, `test_rag_live.py`, `test_github_live.py`) run when Ollama (and, for the
 Qdrant/ingestion/upload/RAG/GitHub ones, Qdrant) is up and the approved models are installed; they skip
@@ -210,23 +235,22 @@ only for that reason.
 
 ## 8. The currently approved task
 
-Task 014 (Qdrant readiness integration: `GET /health/ready` now probes **Ollama and Qdrant** through the
-lifespan-managed clients, each bounded by a 5 s timeout, reporting a per-dependency status and returning 503
-if either is unavailable, while `GET /health` stays a dependency-free liveness probe; the Qdrant probe reuses
-`QdrantClient.is_ready`) is **complete and verified live (289 passed, 0 skipped)** but **not committed** —
-the workspace holds the Task 014 change set. Task 013 (GitHub repository ingestion source: `POST
-/documents/github` + `app/services/github_fetch.py`, plus the reliability/security review that fixed
-failure-safe replacement, repository-scoped ids, truncated-tree handling and unsafe-name parsing, and the
-versioning review that switched to **commit-free latest-state ids** and added stale removed/renamed-file
-pruning) is complete, verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`).
-Task 012 (URL ingress with an SSRF guard, incl. the DNS-rebinding connection-pinning fix) is complete,
-verified live and **published** (`d35efa7` + `d95b0d0`). Task 011 (file-upload ingestion, incl. the upload
-size-limit hardening) is complete, verified live and **published** (`e8da3b0` + `c9fe25d`). Task 010
-(Retrieval-Augmented Generation) is complete, verified live and **pushed** (`03ad032` + `7f44cab`); Task
-009 (text chunking & document ingestion) is complete, verified live and **pushed**. See `docs/NEXT_TASK.md`
-for the next proposed task (**Task 015 — asynchronous ingestion via an ARQ/Redis job queue**, which would add
-the `arq`/`redis` dependency and so needs explicit owner approval), which is **proposed and awaiting owner
-approval**. Do not begin it, commit, or push until it is approved.
+**No task is currently approved to execute.** Task 015 (asynchronous ingestion via an ARQ/Redis job queue:
+the worker `app/worker.py`, the shared `app/services/ingest_tasks.py` composition, the queue wrapper
+`app/services/queue.py`, the `/jobs/*` API `app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`, the
+Redis readiness check and the `arq`+`redis` dependency, plus the Windows `localhost`→`127.0.0.1` Redis
+default fix) is **complete and verified live (319 passed, 0 skipped + a real end-to-end job)** but **not
+committed** — the workspace holds the Task 015 change set. Task 014 (Qdrant readiness
+integration) is likewise complete, verified live (289 passed, 0 skipped) and **published**
+(`d563635` + `13a7709`). Task 013
+(GitHub repository ingestion source, plus its reliability/security and versioning reviews) is complete,
+verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`). Tasks 012 (URL ingress with
+an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 (file-upload ingestion, incl.
+the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
+`7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
+and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (**Task 016 — frontend ingestion +
+job-status UI**), which is **proposed and awaiting owner approval**, along with publishing the outstanding
+Tasks 014 + 015 commits. Do not begin a new task, commit, or push until the owner approves.
 
 ## 9. How to update documentation after you finish
 

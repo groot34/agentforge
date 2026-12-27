@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. Task 015 makes ingestion **asynchronous**: a dedicated ARQ worker on the existing Redis queues URL and GitHub-repository ingestion jobs (`POST /jobs/ingest/url`, `POST /jobs/ingest/github` → `202` + a job id) and a status endpoint (`GET /jobs/{job_id}`) reports `queued`/`running`/`complete`/`failed` without holding the HTTP request open; the existing synchronous `/documents/*` endpoints are unchanged and reused by the worker. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -41,19 +41,23 @@ AgentForge/
 │       ├── app/
 │       │   ├── main.py        # App factory, CORS, routers, lifespan
 │       │   ├── config.py      # Pydantic Settings (env-driven)
-│       │   ├── clients.py     # Shared httpx + Qdrant client lifecycle + deps
+│       │   ├── clients.py     # Shared httpx + Qdrant + Redis/ARQ pool lifecycle + deps
+│       │   ├── worker.py      # ARQ worker settings + background ingestion jobs (Task 015)
 │       │   ├── routers/health.py   # /health, /health/ready
 │       │   ├── routers/vector.py   # /vector/* (upsert, search, retrieve, delete)
 │       │   ├── routers/documents.py # /documents/* (ingest, upload, url, github, delete document)
+│       │   ├── routers/jobs.py      # /jobs/* (async ingest submission + status, Task 015)
 │       │   ├── routers/chat.py      # /chat/ask (RAG question answering)
 │       │   ├── services/ollama.py       # Direct Ollama HTTP integration
 │       │   ├── services/qdrant.py       # Thin Qdrant REST client
 │       │   ├── services/vector_store.py # Embed (Ollama) + store/search (Qdrant)
 │       │   ├── services/chunking.py     # Pure text chunker (size + overlap)
 │       │   ├── services/ingestion.py    # Split → embed → store, with rollback
+│       │   ├── services/ingest_tasks.py # Shared fetch→ingest composition (sync routes + worker)
 │       │   ├── services/uploads.py      # Upload policy + UTF-8 text extraction
 │       │   ├── services/url_fetch.py    # SSRF guard + URL fetch/extraction (HTML → text)
 │       │   ├── services/github_fetch.py # GitHub repo parse/select/guarded fetch (reuses url_fetch)
+│       │   ├── services/queue.py        # ARQ enqueue/status wrapper (dedupe + sanitised view)
 │       │   ├── services/retrieval.py    # Embed question → retrieve chunks (no generation)
 │       │   └── services/rag.py          # Retrieve → controlled prompt → grounded answer + citations
 │       └── tests/
@@ -132,6 +136,23 @@ Chat endpoint (Task 010; require Qdrant + Ollama running):
 
 Retrieval and generation live in `services/retrieval.py` and `services/rag.py`; the route handler only validates input and shapes the response. A provider failure (Ollama/Qdrant) surfaces as **503**.
 
+Job endpoints (Task 015; require Redis running **and** a running ARQ worker — see below):
+
+- `POST /jobs/ingest/url` — queue a **URL** ingestion job (`url` required, optional `document_id`, optional `metadata`). Returns **202** `{"job_id", "status": "queued", "deduplicated"}` immediately; nothing is fetched during the request. The request is validated before enqueue (a whitespace-only `url` is a 422). If Redis is unavailable → **503**.
+- `POST /jobs/ingest/github` — queue a **GitHub repository** ingestion job (`repository_url` required, optional `ref`, optional `document_id` id-prefix, optional `metadata`). Same **202** shape.
+- `GET /jobs/{job_id}` — poll a job. Returns `{"job_id", "status", "result", "error"}` where `status` is one of `queued`, `running`, `complete`, `failed`. `result` is a small summary on success (`complete`); `error` is a controlled, non-sensitive message on failure (never a traceback). An unknown or expired job id → **404**; Redis unavailable → **503**.
+
+The job queue reuses the ingestion services, not a copy: submitting the same source twice produces the **same deterministic job id**, so a duplicate submission does not start a second ingestion while the first is still tracked (the response's `deduplicated` flag says so). Only **URL** and **GitHub** ingestion are queued — direct text and uploaded-file bytes are **not** sent through Redis (uploads stay synchronous), so job arguments stay small.
+
+**Run the ARQ worker** (a second process, from `services/api`, alongside the API):
+
+```powershell
+cd services/api
+.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings
+```
+
+Without a running worker, submitted jobs stay `queued` forever. The API and the worker share the same Redis queue (`JOB_QUEUE_NAME`, default `agentforge:jobs`) and the same settings.
+
 ### 4. Frontend (Next.js)
 
 ```powershell
@@ -157,6 +178,8 @@ All variables are documented in `.env.example` (root) and `services/api/.env.exa
 - `GITHUB_MAX_FILES`, `GITHUB_MAX_FILE_BYTES`, `GITHUB_MAX_TOTAL_BYTES` — repository ingestion caps (file count, per-file size, total size)
 - `GITHUB_ALLOWED_EXTENSIONS`, `GITHUB_EXCLUDED_DIRS` — allowed file extensions and excluded directory names
 - `RAG_TOP_K`, `RAG_TEMPERATURE` — chunks retrieved per question (1–20) and answer temperature
+- `REDIS_URL` — Redis (ARQ job-queue) broker URL; defaults to `redis://127.0.0.1:6379/0` (the default is IPv4 on purpose — on Windows `localhost` resolves to `::1` first and the connect hangs, see `docs/DECISIONS.md`)
+- `JOB_QUEUE_NAME`, `JOB_TIMEOUT_SECONDS`, `JOB_RESULT_RETENTION_SECONDS`, `JOB_MAX_CONCURRENCY`, `JOB_MAX_TRIES`, `JOB_RETRY_DEFER_SECONDS`, `REDIS_CONNECT_TIMEOUT_SECONDS` — ARQ worker: queue name, per-job timeout, how long a finished job stays pollable, concurrency, bounded retry count/backoff and the Redis connect timeout
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
 - `NEXT_PUBLIC_API_URL` — frontend → backend URL
 - `POSTGRES_*`, `QDRANT_*`, `REDIS_*` — infrastructure ports/credentials
@@ -169,6 +192,7 @@ Never commit `.env` files — they are gitignored.
 |---|---|---|
 | Infra | `cd infra && docker compose up -d` | Qdrant :6333, PG :15432, Redis :6379 |
 | API | `uvicorn app.main:app --reload` (in `services/api`) | http://localhost:8000 |
+| Worker | `.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings` (in `services/api`) | — (consumes the Redis queue) |
 | Web | `npm run dev` (in `apps/web`) | http://localhost:3000 |
 
 ## Testing
@@ -186,18 +210,21 @@ vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`), the chunk
 (`test_documents_api.py`), the upload-policy unit tests (`test_uploads.py`), the URL-fetch/SSRF unit tests
 (`test_url_fetch.py`), the URL-API tests (`test_documents_url_api.py`), the GitHub fetch/selection unit
 tests (`test_github_fetch.py`), the GitHub-API tests (`test_documents_github_api.py`), the
-retrieval-service tests (`test_retrieval.py`), the RAG-service tests (`test_rag.py`) and the chat-API tests
-(`test_chat_api.py`) — all backed by `httpx.MockTransport` (the URL and GitHub tests also mock DNS; no live
-website or GitHub API is contacted).
+retrieval-service tests (`test_retrieval.py`), the RAG-service tests (`test_rag.py`), the chat-API tests
+(`test_chat_api.py`), the job-API tests (`test_jobs_api.py`) and the worker tests (`test_worker.py`) — all
+backed by `httpx.MockTransport` and, for the job tests, a **mocked Redis/ARQ** (the URL and GitHub tests
+also mock DNS; no live website, GitHub API or Redis is contacted).
 **Conditional:** the live Ollama integration tests (`test_ollama.py`) run when Ollama is reachable and
 the models are pulled; the live vector round-trip (`test_qdrant_live.py`), the live document-ingestion
 round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_live.py`), the live RAG
 round-trip (`test_rag_live.py`) and the live GitHub round-trip (`test_github_live.py`) additionally need
 Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 014, Qdrant + Ollama up): **289 passed, 0 skipped** — the live Ollama
-tests, the live Qdrant round-trip, the live document-ingestion round-trip, the live upload round-trip,
-the live RAG round-trip and the live GitHub round-trip all ran. Earlier live run (Task 013 incl. its
+Latest verified live run (Task 015, Redis + Qdrant + Ollama up): **319 passed, 0 skipped** — the live
+Ollama tests, the live Qdrant round-trip, the live document-ingestion round-trip, the live upload
+round-trip, the live RAG round-trip and the live GitHub round-trip all ran, plus a real end-to-end job
+submission → worker execution → status check against the live Redis. Earlier live run (Task 014, Qdrant +
+Ollama up): **289 passed, 0 skipped**. Earlier live run (Task 013 incl. its
 reliability/security and versioning reviews, same stack): **282 passed, 0 skipped**. Earlier live run
 (Task 012, same stack):
 **186 passed, 0 skipped**. Earlier live run (Task 011, same stack): **111 passed, 0 skipped**.
@@ -215,6 +242,7 @@ live tests skipped for that honest reason).
 - **`POST /documents/upload` returns 413/415/422** — the file exceeded `UPLOAD_MAX_BYTES` (**413**), its content type is not in `UPLOAD_ALLOWED_MIME` (**415**), or it was empty, not valid UTF-8, or carried invalid `metadata` JSON (**422**). Only text-like types are accepted for now.
 - **`POST /documents/url` returns 400/413/415/422/502** — the URL is invalid, uses a disallowed scheme, carries embedded credentials, points at a blocked host (`localhost`, `metadata.*`), or resolves to a **non-public** address (**400**); the body exceeded `FETCH_MAX_BYTES` (**413**); the content type is not in `FETCH_ALLOWED_MIME` (**415**); the page was empty/undecodable (**422**); or the upstream fetch failed/timed out/redirected too many times (**502**). Only `http`/`https` and text-like content are supported; private/loopback/link-local targets are never contacted by design.
 - **`POST /documents/github` returns 400/404/413/502/503** — the `repository_url` is not a valid `github.com` repository URL / the `ref` is unsafe (**400**); the repository or ref does not exist (or is private) (**404**); a single file exceeded `GITHUB_MAX_FILE_BYTES` (**413** — that file is reported as skipped, the rest still process); GitHub was unreachable / returned an unexpected status / redirected too many times (**502**); or the unauthenticated API **rate limit** was hit (**503** — set `GITHUB_TOKEN` to raise it). Only `api.github.com` and `raw.githubusercontent.com` are ever contacted; no user-chosen host is fetched.
+- **Jobs stay `queued` / `GET /jobs/{id}` returns 503** — a `queued` job that never advances means **no ARQ worker is running**: start one with `.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings` in `services/api`. A 503 on submission or status means Redis is unreachable — start it with `cd infra && docker compose up -d redis` and make sure `REDIS_URL` points at the Docker Redis (`redis://127.0.0.1:6379/0`; use `127.0.0.1`, not `localhost`, on Windows). A `404` just means the job id is unknown or its result has expired (results are kept for `JOB_RESULT_RETENTION_SECONDS`, default 1 h).
 - **Slow responses** — expected with large models on GTX 1650. Use the recommended 3B chat model; see `docs/TECH_STACK.md`.
 - **Out of memory** — 16 GB is tight with everything running. Stop unused containers (`docker compose stop`) when not needed.
 

@@ -777,4 +777,116 @@ working tree now holds **only** the Task 014 change set plus these documentation
 
 ---
 
+## Task 015 — Asynchronous ingestion with ARQ and Redis
+
+**Date:** 2026-12-27
+**Work completed:** Introduced ARQ + Redis as an **additional**, asynchronous ingestion path on top of
+the unchanged synchronous `/documents/*` endpoints.
+- Added **`app/services/queue.py`**: the shared job names (`ingest_url`, `ingest_github`), a
+  **deterministic deduplicated** enqueue (`_dedupe_job_id` = `f"{function}:{sha256(canonical args)}"`,
+  so an identical resubmission reuses the existing job), `QueueError`, the frozen `JobSubmission` /
+  `JobStatusView`, and `get_job_status` (maps ARQ states to `queued`/`running`/`complete`/`failed`/
+  `not_found`, never exposing a traceback).
+- Added **`app/worker.py`**: an ARQ worker entry point with the `ingest_url` / `ingest_github` job
+  coroutines, `_startup`/`_shutdown` (build/close the shared HTTP, fetch and Qdrant clients +
+  `IngestionService` **once**; ARQ owns the Redis connection) and a plain `WorkerSettings` class
+  (functions, lifecycle, `redis_settings`, `queue_name`, `max_jobs`, `job_timeout`, `keep_result`,
+  `max_tries`, `retry_jobs=True`). Retry policy: permanent validation failures return a controlled
+  `{"status": "failed", "reason": ...}` and are **not** retried; transient failures (Ollama/Qdrant,
+  upstream `5xx`) raise `arq.Retry` with a bounded backoff; unexpected exceptions fail without retry.
+- Added **`app/services/ingest_tasks.py`**: the URL/GitHub "fetch behind the SSRF guard, then ingest"
+  compositions shared by the synchronous routes and the worker (incl. `file_document_id` and
+  `github_file_metadata`) so ingestion logic is **not duplicated**.
+- Added **`app/routers/jobs.py`**: `POST /jobs/ingest/url`, `POST /jobs/ingest/github` (**202** +
+  `{"job_id", "status":"queued", "deduplicated"}`) and `GET /jobs/{job_id}` (**200** status/result/
+  error, **404** unknown/expired, **422** before enqueue on invalid input). Uploaded file bytes are
+  never queued (uploads stay synchronous); only URL and GitHub are supported async.
+- Wired the Redis pool into the lifecycle: `app/clients.py` (`build_redis_settings`,
+  `create_redis_pool`, `get_redis_pool`), `app/main.py` (best-effort pool creation in the lifespan,
+  `QueueError` → **503** handler, `jobs` router). Redis being down does not stop startup.
+- Extended `Settings` (`app/config.py`): `job_queue_name` (`agentforge:jobs`), `job_timeout_seconds`
+  (300), `job_result_retention_seconds` (3600), `job_max_concurrency` (2), `job_max_tries` (3),
+  `job_retry_defer_seconds` (5.0), `redis_connect_timeout_seconds` (2.0) and `_validate_redis`.
+- Added `arq` + `redis` to `services/api/pyproject.toml` (the two owner-approved dependencies) and a
+  Redis/`JOB_*` block to both `.env.example` files.
+- Health: `/health` stays a **liveness** probe (always 200); `/health/ready` now also checks **Redis**
+  (`asyncio.wait_for(pool.ping(), 5 s)`), reported as `checks.redis`, 503 if any dependency is down.
+  Readiness verifies Redis is **reachable** (jobs can be enqueued) — deliberately **not** that a worker
+  is alive.
+- Tests: new `tests/test_jobs_api.py` (~15: submission/dedupe/reject-before-enqueue/status/failure
+  redaction/unknown-id/503) and `tests/test_worker.py` (~14: job success, permanent vs. retryable
+  failures, timeout/cleanup, `WorkerSettings` limits) both driven by an in-memory fake ARQ pool /
+  `httpx.MockTransport` + fake DNS; `tests/test_health.py` rewritten to add a Redis fake and the
+  Redis unavailable/timeout cases.
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, this entry,
+  the continuity files and `docs/TASK_015_REPORT.md`.
+- **Fix found during the live check:** the default `redis_url` was `redis://localhost:6379/0`, which
+  **timed out** on this Windows machine (``localhost`` resolves to ``::1`` first, but the Docker Redis
+  is bound only to IPv4 `127.0.0.1`). Corrected the default (and both `.env.example` files) to
+  `redis://127.0.0.1:6379/0`.
+
+**Files created:** `services/api/app/worker.py`, `services/api/app/services/queue.py`,
+`services/api/app/services/ingest_tasks.py`, `services/api/app/routers/jobs.py`,
+`services/api/tests/test_jobs_api.py`, `services/api/tests/test_worker.py`, `docs/TASK_015_REPORT.md`.
+**Files modified:** `services/api/app/clients.py`, `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/routers/health.py`, `services/api/app/routers/documents.py`,
+`services/api/tests/test_health.py`, `services/api/pyproject.toml`, `.env.example`,
+`services/api/.env.example`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`,
+`docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `git status --short` (before/after); `pytest -q -rs`; `ruff check app tests`;
+`docker ps`; `ollama list`; a throwaway live end-to-end script (`_af_e2e_015.py`, run then deleted) that
+drove real Redis + a real ARQ worker (burst) + real Ollama embeddings + a real Qdrant write with only
+the untrusted external fetch mocked.
+**Tests and results:** full suite `pytest -q -rs` → **319 passed in 59.97s** (0 skipped — all live
+Ollama/Qdrant/ingestion/RAG/upload/GitHub round-trips ran; up from 289 in Task 014). `ruff check app
+tests` → **All checks passed!** Live end-to-end (`_af_e2e_015.py`, run from `services/api`):
+`collection ensured: False`; `submitted: ingest_url:b7e931ea… created: True`; `status: complete`;
+`result: {'status':'complete','source':'url','document_id':'live-e2e-015','chunks':1}`; `error: None`;
+`cleanup removed chunks: 1`.
+**Problems:** Redis via `localhost` timed out on Windows (IPv6 `::1` vs IPv4-only Docker bind) — fixed
+by defaulting `redis_url` to `127.0.0.1` (see `docs/DECISIONS.md`). Host port 8000 was occupied by an
+unrelated local container during earlier tasks; not needed for this task (no live `uvicorn` run). No new
+dependency beyond the two approved ones; the existing synchronous ingestion behaviour was not changed.
+**Git commit:** none — the workspace holds the uncommitted Task 015 change set (owner review pending;
+do not commit or push). Task 014 was **published** before this task (`d563635` feature + `13a7709` docs).
+
+---
+
+## Task 015 — Final reliability review (audit + fix)
+
+**Date:** 2026-12-27
+**Work completed:** End-to-end reliability review of the Task 015 asynchronous ingestion path against
+the **actual ARQ package source** (not assumptions). Confirmed ARQ's real `enqueue_job` dedup
+semantics (a `WATCH`/`MULTI` check-and-set on the job key + result key → `None` on a duplicate), so
+two simultaneous identical submissions cannot create two jobs; dedup holds while a job is queued or
+running and while its result is retained, and once the result key expires a re-submission starts a
+fresh job. Confirmed the worker's retry/abort handling (a raised `arq.Retry` is re-queued with the
+deferral; an unexpected exception finishes the job failed **without** retry; retries are exhausted
+once `job_try > max_tries`) and the at-least-once delivery guarantees (idempotent, failure-safe
+replacement). Found one genuine defect: `ingest_github_source` **swallows** per-file Ollama/Qdrant
+failures into the summary, so a total embedding/vector outage previously returned a false
+`{"status": "complete", "files_processed": 0}` that ARQ would never retry.
+**Fix:** `app/worker.py::ingest_github` now raises `arq.Retry` when a run ingested **no** file while
+at least one failed — a zero-progress repository run is treated as a transient whole-job failure
+(safe to retry because ingestion is idempotent, still bounded by `max_tries`). A run that ingested at
+least one file still returns `complete`. A stale test that encoded the old "always completes"
+behaviour was corrected.
+**Files modified:** `services/api/app/worker.py`, `services/api/tests/test_worker.py`,
+`services/api/tests/test_jobs_api.py`, `docs/TASK_015_REPORT.md`, `docs/DECISIONS.md`,
+`docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`.
+**Commands executed:** `git status --short`; `git log --oneline -6`; reads of the ARQ package source
+(`.venv/Lib/site-packages/arq/connections.py`, `arq/worker.py`);
+`.\.venv\Scripts\python.exe -m pytest tests/test_worker.py tests/test_jobs_api.py -q`;
+`.\.venv\Scripts\python.exe -m pytest -q -rs`; `.\.venv\Scripts\python.exe -m ruff check app tests`.
+**Tests and results:** focused run `pytest tests/test_worker.py tests/test_jobs_api.py -q` →
+**32 passed in 4.53s**; full suite `.\.venv\Scripts\python.exe -m pytest -q -rs` → **323 passed in
+62.96s** (0 skipped; up from 319 — the stale per-file test was split into a partial-failure test plus
+a zero-progress-retry regression test, and 3 queue regression tests were added). `ruff check app
+tests` → **All checks passed!**
+**Problems:** none blocking. Remaining documented limitations are unchanged (see
+`docs/TASK_015_REPORT.md` §12).
+**Git commit:** none — no commit and no push (owner review pending).
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

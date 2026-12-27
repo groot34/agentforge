@@ -470,3 +470,98 @@ Reporting each dependency separately lets an operator see *which* one is down wi
 check with an explicit timeout means a hung dependency degrades readiness promptly instead of hanging it
 forever. Postgres and Redis are intentionally not checked yet because their clients do not exist — a
 documented gap, to be closed when those clients land (Phase 2).
+
+## 2026-12-27 — ARQ + Redis added for background ingestion jobs — Task 015
+
+**Context.** Ingestion is slow and, for a GitHub repository, can hold an HTTP request open while it
+fetches and embeds many files. The queue was on the approved stack (`AGENTS.md` §3: "Redis · ARQ") but
+had no client; adding one is a **new dependency** that `AGENTS.md` §9 requires to be explicitly approved
+and recorded. The owner approved exactly two: `arq` and `redis`.
+
+**Decision.** Add **`arq>=0.26,<1.0`** (the async job queue) and **`redis>=5.0,<6.0`** (ARQ's own
+transport client) to `services/api/pyproject.toml` — the **only** new dependencies for Task 015. ARQ
+runs jobs on the **already-running Redis 7** container; no new infrastructure and no other dependency
+(Celery/RQ/Dramatiq/Kafka were rejected).
+
+**Rationale.** ARQ is async-native and fits FastAPI's event loop with a single small worker process —
+the least-ops choice for a one-developer project on this hardware, consistent with the earlier
+"Redis + ARQ for background jobs" decision (now implemented rather than planned). Celery's
+broker+worker+beat topology and RQ/Dramatiq's sync-centric models add complexity the project does not
+need. Range-pinning both dependencies keeps the surface minimal and recorded.
+
+## 2026-12-27 — Async ingestion is an additional path; a dedicated worker reuses the existing services — Task 015
+
+**Context.** Ingestion had to become asynchronous without disturbing the synchronous `/documents/*`
+endpoints or duplicating ingestion logic, and with a Redis usage that stays safe (small job arguments,
+no credentials, no huge payloads) on an unauthenticated API.
+
+**Decision.**
+- **Additional path, not a replacement.** The synchronous endpoints and their tests are unchanged. A
+  new `POST /jobs/ingest/url` and `POST /jobs/ingest/github` (202 + job id) and `GET /jobs/{job_id}`
+  sit beside them, reusing the same services.
+- **A dedicated ARQ worker** (`app/worker.py`) consumes jobs from a namespaced queue
+  (`agentforge:jobs`). The job-function names and the queue name live in `app/services/queue.py` so the
+  API and the worker share one definition. Worker clients (HTTP, fetch, Qdrant, `IngestionService`) are
+  built once in `on_startup` and closed in `on_shutdown`, never per job.
+- **Shared compositions, no duplication.** `app/services/ingest_tasks.py` holds the URL/GitHub
+  "fetch behind the SSRF guard, then ingest" composition used by **both** the synchronous routes and
+  the worker, so SSRF guarding, file selection, deterministic ids and failure-safe replacement are
+  defined once.
+- **Small, credential-free job arguments.** Only the source reference, an optional id and small
+  metadata travel through Redis; **uploaded file bytes are never enqueued** (uploads stay synchronous),
+  so no unbounded temp state and no large payloads. No token/credential is ever a job argument.
+- **Deterministic deduplicated job ids.** The id is `f"{function}:{sha256(canonical args)}"`, so
+  re-submitting an identical request reuses the existing job (ARQ refuses a duplicate id) instead of
+  ingesting twice, and the id is a hash so no URL/token value is exposed.
+- **Sanitised status.** `get_job_status` maps ARQ states to `queued`/`running`/`complete`/`failed`/
+  `not_found` and never returns a traceback or raw exception (only a controlled reason), keeping
+  upstream detail out of client responses.
+- **Retry semantics.** Permanent validation failures return a controlled failed result and are **not**
+  retried; transient failures (dependent service down, upstream `5xx`) raise `arq.Retry` with a bounded
+  backoff up to `job_max_tries`; unexpected exceptions are left to fail without retry. Delivery is
+  documented as **at-least-once**, not exactly-once.
+- **Readiness gains a Redis check** but readiness deliberately verifies only that Redis is **reachable**
+  (jobs can be enqueued), **not** that a worker is alive.
+
+**Rationale.** Keeping the queue as an additive path preserves all existing behaviour (and its tests)
+while giving slow sources a non-blocking route. One worker with a small concurrency on a 4 GB-VRAM
+machine avoids competing embeddings. Sharing the compositions via `ingest_tasks` is the only way to
+guarantee that a background ingest and an inline ingest cannot diverge. Deterministic ids + failure-safe
+replacement make "submit the same thing twice" and "retry a transient failure" both converge on a
+single correct document, which is what lets the design stay honest about at-least-once delivery. A
+sanitised status view is required because job state is exposed to an unauthenticated client.
+
+## 2026-12-27 — Redis URL uses 127.0.0.1, not localhost (Windows IPv6) — Task 015
+
+**Context.** During the live Task 015 check, `redis://localhost:6379/0` **timed out** even though Redis
+was healthy, while `redis://127.0.0.1:6379/0` connected immediately. Root cause on this Windows dev
+machine: `localhost` resolves to `::1` first (`socket.getaddrinfo` returns the AF_INET6 entry first),
+but the Redis Docker container is bound **only** to the IPv4 loopback (`127.0.0.1:6379`), and the
+IPv6 connect to `::1` hangs rather than failing fast.
+
+**Decision.** Default `redis_url` and both `.env` examples use `redis://127.0.0.1:6379/0`, with an
+explanatory comment. `_validate_redis` still accepts `redis://`/`rediss://`.
+
+**Rationale.** The infra ports are bound to `127.0.0.1` (AGENTS.md §7); matching that in the client
+URL is the only way the documented Windows dev workflow connects to Redis out of the box. This is a
+real environment constraint, not a code defect, so it is fixed at the default rather than worked
+around at call sites.
+
+## 2026-12-27 — A zero-progress GitHub job is transient, not "complete" — Task 015 review
+
+**Context.** The shared GitHub composition (`ingest_github_source`) records per-file embed/store
+failures in the summary's `failed` list rather than raising, so a whole-repository run reports
+`files_processed` / `files_failed` counts. Under a total Ollama/Qdrant outage every file fails, so the
+job previously returned `{"status": "complete", "files_processed": 0, ...}` — a false success (nothing
+was ingested) that ARQ, seeing a normal return, would never retry.
+
+**Decision.** `app/worker.py::ingest_github` raises `arq.Retry` when `files_processed == 0` **and**
+`files_failed > 0`, treating a zero-progress repository run as a transient whole-job failure. A run
+that ingested at least one file still returns `complete` (a single bad file is not fatal), and a run
+with no selected files (0 processed, 0 failed) also stays `complete`.
+
+**Rationale.** Swallowing the per-file errors is what keeps one bad file from failing the job, but it
+also hides a systemic dependency outage. Retrying the whole job is safe because per-file ingestion is
+idempotent (deterministic, commit-free ids + failure-safe replacement), so a retry converges on the
+same documents, and the retry is bounded by `job_max_tries`. This keeps "complete" honest: it now
+means at least one file was ingested.
