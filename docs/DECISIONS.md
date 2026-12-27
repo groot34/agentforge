@@ -565,3 +565,50 @@ also hides a systemic dependency outage. Retrying the whole job is safe because 
 idempotent (deterministic, commit-free ids + failure-safe replacement), so a retry converges on the
 same documents, and the retry is bounded by `job_max_tries`. This keeps "complete" honest: it now
 means at least one file was ingested.
+
+## 2026-12-27 — A configurable relevance floor in the RAG retrieval path — Task 018
+
+**Context.** A RAG retrieval-quality audit found that the retrieval stage had **no relevance gate**:
+`RetrievalService` returned the `top_k` nearest chunks unconditionally and `RagService.answer` only
+short-circuited to the honest `NO_CONTEXT_ANSWER` when the result list was **empty**. Because a
+non-empty collection always yields `top_k` nearest neighbours, a question about something *not* in the
+knowledge base still returned chunks (however weakly related) and the chat model was invoked and
+instructed to answer from them — so the "insufficient context" outcome was effectively unreachable for
+any populated collection, and weakly-grounded answers could be produced from noise. A deterministic
+evaluation (`tests/test_retrieval_quality.py`) reproduced this: an unrelated question
+("How do I bake sourdough bread?") returned three weak hits (0.14 / 0.09 / 0.05), the model was called
+and the response carried sources.
+
+**Decision.** Add a single, minimal relevance floor to the RAG retrieval path:
+- New setting `rag_min_score` (`RAG_MIN_SCORE`, `ge=0.0, le=1.0`), **default `0.3`**.
+- `RetrievalService.retrieve` drops any chunk whose cosine similarity is **below** the floor
+  (`_apply_relevance_floor`); a floor of `0.0` disables the filter and returns every retrieved chunk
+  (the pre-Task-018 behaviour).
+- No new dependency, no API/contract change, no change to `QdrantClient`/`VectorStore` (the filter is
+  applied in the retrieval service, not pushed into the Qdrant request), and the citation structure and
+  the `/chat/ask` request/response shapes are unchanged.
+- Because `RagService` already short-circuits on an empty chunk list, a question whose hits are all
+  below the floor now yields `NO_CONTEXT_ANSWER` with no model call — the floor **and** the improved
+  insufficient-context decision are the same one-line change.
+
+**Rationale.** The floor is the smallest change that makes the honest "insufficient context" outcome
+reachable and stops noise from grounding answers. Applying it in `RetrievalService` (not in
+`QdrantClient.search`) keeps the Qdrant layer a thin, unopinionated transport and makes the behaviour
+deterministically unit-testable with a mock store. The default `0.3` is deliberately **conservative** —
+a noise floor, not an aggressive cut — because `nomic-embed-text` similarity depends on the corpus;
+the live RAG round-trip (real scores clear 0.3) confirms genuine retrieval is not regressed, and the
+value is tunable (or disabled with `0.0`) per deployment. A non-zero default was chosen over a
+disabled-by-default knob so that the improvement is actually shipped, while every existing test (whose
+scores sit above the floor) still passes unchanged.
+
+**Investigations deliberately *not* acted on (no live defect found).** *Duplicate/overlapping chunk
+filtering:* overlapping chunks (`CHUNK_OVERLAP=100`) share text but are distinct points, and the
+ingestion paths use deterministic ids so a query cannot return the same point twice — no de-duplication
+was added because no duplication was observed. *Context ordering:* chunks already arrive in
+descending-score order and `build_prompt` preserves it, so the most relevant passage is already first.
+*Retrieval metadata / citation accuracy:* citations are derived from the retrieved chunks and preserve
+`document_id`, `chunk_index`, `score`, `point_id` and caller metadata accurately — no change needed.
+
+**Remaining limitation (recorded).** The default `0.3` is a heuristic, not a calibrated per-corpus
+threshold; retrieval is still dense-only (no hybrid keyword leg) and non-reranked, and a genuinely
+relevant chunk scoring just below the floor would be dropped. See `docs/TASK_018_REPORT.md`.

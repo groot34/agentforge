@@ -1,15 +1,14 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 017 **Search / Ask UI** — the frontend can now ask a natural-language
-question and render the grounded answer plus the citations it was built from, calling the existing
-`POST /chat/ask` through the shared client; implemented as `apps/web/components/ask-form.tsx` plus an
-`ask()` in `apps/web/lib/api.ts`, checked by `npm run lint` + `npx tsc --noEmit` + `npm run build`, and
-**verified live** against the real backend on `127.0.0.1:8001` (relevant-context answer + citation,
-no-context path, `422` validation and network-failure paths; test vectors cleaned up to 0 points).
-Task 017 is **committed and pushed** (`bd2467b` feature + `ae9af7c` docs); Task 016 is likewise committed
-and pushed (`898263b` + `603b0f9`). Remote HEAD is `ae9af7c` — local `main` is **in sync** with
-`origin/main` and the working tree was clean after publication.)
+**Last updated:** 2026-12-27 (Task 018 **RAG retrieval quality audit** — audited the retrieval pipeline,
+built a deterministic evaluation (`services/api/tests/test_retrieval_quality.py`) and fixed the one
+genuine defect it found: retrieval had **no relevance gate**, so an unrelated question could be answered
+from weak noise while still emitting citations. Added a configurable, conservative relevance floor
+(`Settings.rag_min_score`, default `0.3`; `0.0` disables) applied in `RetrievalService`, which also makes
+the honest insufficient-context reply genuinely reachable. Backend `pytest` **335 passed, 0 skipped**
+(live); Ruff clean. Task 018 is **implemented and validated but not committed** — owner review pending;
+local `main` is otherwise in sync with `origin/main` at `2818088` with no other changes.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -64,7 +63,15 @@ natural-language question, posts it to the existing `POST /chat/ask` through the
 `apps/web/lib/api.ts`), and renders the grounded answer plus the citations (document id, chunk index,
 score, point id, metadata) it was built from — with empty-question validation, a loading/disabled state,
 an honest no-context message, clear error handling and request cancellation so a stale answer cannot
-overwrite a newer one. No backend behaviour changed for Task 017 either.
+overwrite a newer one. No backend behaviour changed for Task 017 either. **Task 018** audits the RAG
+retrieval pipeline for answer relevance and grounding and fixes the one genuine defect found: retrieval
+had **no relevance gate**, so a question with no genuinely relevant context was still answered from the
+`top_k` nearest (weak) chunks while emitting citations, and the honest insufficient-context reply was
+effectively unreachable for a populated collection. The fix is a small, configurable, conservative
+**relevance floor** (`Settings.rag_min_score`, default `0.3`, `0.0` disables) applied in
+`RetrievalService` — no new dependency, no reranking model, no API-contract change — which also makes the
+insufficient-context reply reachable. A deterministic evaluation (`services/api/tests/test_retrieval_quality.py`)
+and regression tests were added; the retrieval architecture was **not** rewritten.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -95,6 +102,7 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Document API (`/documents/ingest`, `/documents/{id}`): ingest + document delete | Implemented, **Verified live** via real HTTP (Task 009) |
 | Backend | Document-level delete by metadata filter (`VectorStore.delete_by_metadata`) | Implemented, **Verified live** (Task 009) |
 | Backend | Retrieval service (`app/services/retrieval.py`): embed question → filtered top-k search → typed chunks | Implemented, **Verified live** (Task 010 unit + live round-trip) |
+| Backend | Relevance floor in retrieval (`Settings.rag_min_score`, default `0.3`; `0.0` disables): chunks scoring below the floor are dropped before they can ground an answer (`RetrievalService._apply_relevance_floor`) | Implemented, Tested (unit + the Task 018 deterministic evaluation) |
 | Backend | RAG service (`app/services/rag.py`): controlled numbered prompt → grounded answer + citations | Implemented, **Verified live** (Task 010) |
 | Backend | Chat API (`POST /chat/ask`): validated request/response, 422/503 handling | Implemented, **Verified live** via real HTTP (Task 010) |
 | Backend | Upload validation (`app/services/uploads.py`): bounded chunked read (`read_bounded`, oversize → 413 without full buffering) + fail-closed MIME policy, UTF-8 decode | Implemented, Tested (unit) |
@@ -246,6 +254,40 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Backend — Task 018, 2026-12-27 (live stack up: API + Qdrant + Ollama + Redis)
+
+`services/api`, commands run:
+
+```
+.\.venv\Scripts\python.exe -m pytest -q -rs   ->  335 passed, 0 skipped
+.\.venv\Scripts\ruff.exe check app tests      ->  All checks passed!   (exit 0)
+```
+
+- A **deterministic retrieval-quality evaluation** was added
+  (`services/api/tests/test_retrieval_quality.py`). It replaces only the live collaborators — a
+  `_FakeStore` returns **fixed**, controlled scored hits per known question (honouring `limit` and the
+  `document_id` filter) and an `httpx.MockTransport` serves `/api/chat` — while the **real**
+  `RetrievalService` and `RagService` run on top. Synthetic documents (`cats`, `planets`, `python`) with
+  known questions cover all six Task 018 dimensions: relevant retrieval, irrelevant-query rejection,
+  multi-document retrieval, document filtering, citation correctness and insufficient-context behaviour.
+  It contrasts the **baseline** (`rag_min_score == 0.0`) with the shipped floor (`0.3`).
+- **Baseline (no floor) — the defect reproduced:** the unrelated question `Q_UNRELATED` returned all
+  three weak hits (`cats-0` 0.14, `planets-0` 0.09, `python-0` 0.05), the model **was** called and the
+  answer came back with non-empty `sources` (`test_baseline_without_floor_admits_irrelevant_chunks`).
+- **Shipped floor (`0.3`) — the fix demonstrated:** the same question retrieves `[]`, returns
+  `NO_CONTEXT_ANSWER` with empty `sources`, and the model is **not** called
+  (`test_irrelevant_question_is_rejected_by_floor`). Relevant retrieval, multi-document retrieval,
+  document filtering and citation mapping are **unchanged** (`Q_CATS` → `[cats-0, cats-1]`; `Q_MIXED` →
+  `[cats-0, planets-0, cats-1]`).
+- Three regression tests were added to `services/api/tests/test_retrieval.py`
+  (`test_retrieve_drops_chunks_below_relevance_floor`, `test_retrieve_floor_disabled_returns_every_hit`,
+  `test_retrieve_floor_equal_score_is_kept`); a focused run of the two Task 018 test files was
+  **30 passed**.
+- The full suite grew from Task 015's live baseline of 323 to **335 passed, 0 skipped** — Ollama/Qdrant/
+  Redis were up, so the live tests ran (including the live RAG round-trip, which passes with the default
+  `0.3` floor). **No claim of improvement is made beyond what the evaluation demonstrates.**
+- The frontend was **not** touched by Task 018, so `npm run lint` / `npx tsc --noEmit` were not re-run.
 
 ### Live integration — Task 017, 2026-12-27 (API on :8001, Redis/Qdrant/Ollama up)
 
@@ -726,10 +768,15 @@ Qdrant round-trip.
 - **Citations are whole-chunk references, not answer spans** — each returned source is a retrieved chunk
   (document id, chunk index, score, point id, metadata); the model is instructed never to invent
   citations, but the service does not verify that a specific sentence came from a specific chunk.
-- **No relevance threshold** — retrieval always returns up to `top_k` nearest chunks; a weakly-related
-  or empty-ish match is still passed as context. The model, not a score cutoff, decides insufficiency.
+- **The relevance floor is a heuristic, not a relevance model** (Task 018) — retrieval drops chunks
+  scoring below `RAG_MIN_SCORE` (default `0.3`; `0.0` disables), so an unrelated question whose nearest
+  chunks are all weak falls through to the honest insufficient-context reply (`NO_CONTEXT_ANSWER`, empty
+  `sources`, model not called). It is a single global cosine cutoff: it may still admit a weakly-relevant
+  chunk, or (on a dense, topically-uniform corpus) reject a genuine but low-scoring one, and it is not
+  tuned per corpus. Above the floor, the `top_k` nearest chunks are still passed as context. There is no
+  reranking, hybrid/keyword search or query rewriting.
 - **No cross-document de-duplication or citation dedup** — overlapping chunks of the same document can
-  appear as separate sources.
+  appear as separate sources when they all clear the relevance floor.
 - `/health/ready` checks **Ollama, Qdrant and Redis** (each with a 5 s timeout, per-dependency status under
   `checks`, 503 if any is unavailable); the Qdrant probe reuses `QdrantClient.is_ready()` and the Redis
   probe pings the ARQ pool. A Postgres check is still pending until its client exists.
@@ -778,8 +825,14 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 017** (Search / Ask UI: the `ask()` client call in `apps/web/lib/api.ts`, the
-`components/ask-form.tsx` surface and the `apps/web/app/page.tsx` composition) is implemented, checked
+None blocking. **Task 018** (RAG retrieval quality audit: a deterministic evaluation
+`services/api/tests/test_retrieval_quality.py`, a configurable relevance floor
+`Settings.rag_min_score` applied in `RetrievalService._apply_relevance_floor`, three regression tests in
+`services/api/tests/test_retrieval.py`, plus a docstring note in `rag.py`) is **implemented and
+validated** — backend `pytest` **335 passed, 0 skipped** (live stack up) and Ruff `All checks passed!`.
+It is **not committed**; owner review is pending. **Task 017** (Search / Ask UI: the `ask()` client call
+in `apps/web/lib/api.ts`, the `components/ask-form.tsx` surface and the `apps/web/app/page.tsx`
+composition) is implemented, checked
 (`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (the real
 `ask()` driven against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path,
 `422` validation and network-failure paths), and is now **committed and pushed** (`bd2467b` feature +
@@ -856,6 +909,14 @@ approved) still occupies disk but was not touched.
   run against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path, `422`
   validation, network-failure `status 0`); no backend behaviour changed and there is still **no** automated
   frontend test.
+- **Implemented + Tested (Task 018):** a configurable **relevance floor** in the retrieval path
+  (`Settings.rag_min_score`, default `0.3`, `0.0` disables) applied by
+  `RetrievalService._apply_relevance_floor`, so chunks scoring below the floor are dropped before they can
+  ground an answer — fixing the "no relevance gate" defect and making the honest insufficient-context
+  reply reachable. Covered by the deterministic evaluation
+  (`services/api/tests/test_retrieval_quality.py`, which contrasts the `0.0` baseline with the `0.3`
+  floor) and three regression tests in `services/api/tests/test_retrieval.py`; the full backend suite is
+  **335 passed, 0 skipped** (live) and Ruff is clean. No API-contract, dependency or integration change.
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
 - **Not implemented:** multi-page crawling, PDF/DOCX ingestion, reranking / hybrid retrieval, streaming
@@ -889,9 +950,10 @@ approved) still occupies disk but was not touched.
 | Frontend ingestion docs commit | `603b0f9` (`docs: record Task 016 integration review`) |
 | Search / Ask commit | `bd2467b` (`feat(web): add grounded search and ask interface`) |
 | Search / Ask docs commit | `ae9af7c` (`docs: record Task 017 RAG integration review`) |
+| Task 017 publication sync commit | `2818088` (`docs: record Task 017 publication state`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `ae9af7c` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **clean** — Task 017 is committed and pushed; no uncommitted changes |
+| Remote HEAD | `2818088` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **not clean** — the **Task 018** changes are present and **uncommitted** (owner review pending): modified `README.md`, `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `services/api/app/config.py`, `services/api/app/services/rag.py`, `services/api/app/services/retrieval.py`, `services/api/tests/test_retrieval.py`; untracked `docs/TASK_018_REPORT.md`, `services/api/tests/test_retrieval_quality.py` |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -913,5 +975,10 @@ exercised against the real API on `127.0.0.1:8001`), and is now **committed and 
 `apps/web/components/ask-form.tsx` surface, plus the `apps/web/app/page.tsx` composition and docs) is
 implemented, checked (lint + type-check + build clean) and **verified live** (the real `ask()` run against
 the API on `127.0.0.1:8001`), and is now **committed and pushed** (`bd2467b` feature + `ae9af7c` docs).
-Remote HEAD is `ae9af7c`; local `main` is **in sync** with `origin/main`, and the working tree was **clean**
-after publication.
+A follow-up `2818088` (`docs: record Task 017 publication state`) corrected the docs to record the
+publication; it is on `origin/main`. Remote HEAD is therefore `2818088`; local `main` is **in sync** with
+`origin/main` (0 ahead / 0 behind). **Task 018** (RAG retrieval quality audit — the relevance floor
+`Settings.rag_min_score` + `RetrievalService._apply_relevance_floor`, the deterministic evaluation
+`services/api/tests/test_retrieval_quality.py`, three regression tests, and a `README`/`DECISIONS`/docs
+update) is **implemented and validated (335 passed, 0 skipped; Ruff clean) but NOT committed** — the local
+working tree currently holds only these Task 018 changes, and **no staging, commit or push was performed**.

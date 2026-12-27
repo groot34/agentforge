@@ -1118,4 +1118,57 @@ status in `docs/PROJECT_STATE.md` §11).
 
 ---
 
+## Task 018 — RAG retrieval quality audit
+
+**Date:** 2026-12-27
+**Work completed:** Audited the existing RAG retrieval pipeline (`POST /chat/ask` → `RagService` →
+`RetrievalService` → `VectorStore.search` → `QdrantClient.search`) for answer relevance and grounding,
+built a deterministic baseline evaluation, fixed the one genuine defect found, and added regression
+tests — **without rewriting the retrieval architecture**, adding a dependency, a reranking model or an
+external/paid service, changing any API contract, or touching the Ollama/Qdrant integrations or the
+synchronous behaviour.
+**Audit findings:** (a) the question embedding and Qdrant cosine scores were carried only into the
+citation — there was **no similarity threshold** anywhere (`QdrantClient.search` sent no
+`score_threshold`; `RetrievalService` did no filtering), so `top_k` (default `rag_top_k=4`) was a hard
+cap, not a relevance gate; (b) `RagService` decided insufficiency solely by `if not chunks`, so for a
+populated collection the honest no-context reply was **unreachable** and weak matches grounded answers
+while still emitting citations; (c) document filtering (`match_filter(DOCUMENT_ID_KEY, …)`), context
+assembly (`build_prompt`, numbered `<context>` blocks in descending score) and citation metadata
+(`_to_chunk` strips reserved keys) were already correct; (d) overlapping chunks are **distinct points**
+with distinct ids/indices, so there was no duplication to de-duplicate.
+**Baseline evaluation (new `services/api/tests/test_retrieval_quality.py`):** a synthetic, deterministic
+dataset (`cats`, `planets`, `python`; questions `Q_CATS`, `Q_MIXED`, `Q_UNRELATED`) where a `_FakeStore`
+returns **controlled** scored hits per question (honouring `limit` + `document_id`) and an
+`httpx.MockTransport` serves `/api/chat`; the **real** `RetrievalService`/`RagService` run on top. No
+live service, no model download, no paid API. Baseline (`rag_min_score == 0.0`) **reproduced the defect**:
+`Q_UNRELATED` returned all three weak hits (`cats-0` 0.14, `planets-0` 0.09, `python-0` 0.05), the model
+**was** called and the answer had **non-empty `sources`**.
+**Change implemented (smallest that fixes both defects):** `Settings.rag_min_score` (default `0.3`,
+range 0.0–1.0; `0.0` disables) in `app/config.py`, applied by
+`RetrievalService._apply_relevance_floor` in `app/services/retrieval.py` — chunks scoring **below** the
+floor are dropped (equal score is kept). Because `RagService` already short-circuits on an empty chunk
+list, this one change both adds the missing relevance gate **and** makes the insufficient-context reply
+reachable, with **no** new code path. `rag.py`'s docstring notes the floor. `README.md` documents
+`RAG_MIN_SCORE` and the new evaluation test.
+**After (shipped floor `0.3`):** `Q_UNRELATED` → `[]`, `NO_CONTEXT_ANSWER`, empty `sources`, model **not**
+called; `Q_CATS`/`Q_MIXED`/document-filter/citation results **unchanged** — the improvement is
+demonstrated by the evaluation, not asserted.
+**Files created:** `services/api/tests/test_retrieval_quality.py`, `docs/TASK_018_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/services/retrieval.py`,
+`services/api/app/services/rag.py`, `services/api/tests/test_retrieval.py` (3 regression tests +
+`min_score` plumbing), `README.md`, `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`,
+`docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `.\.venv\Scripts\python.exe -m pytest -q -rs`;
+`.\.venv\Scripts\ruff.exe check app tests`; focused run of the two Task 018 test files.
+**Tests and results:** focused run → **30 passed**; full suite → **335 passed, 0 skipped** (live stack
+up: API + Qdrant + Ollama + Redis — the live tests, incl. the live RAG round-trip with the default `0.3`
+floor, ran). Ruff → **All checks passed!** (exit 0). Frontend untouched, so lint/type-check were not
+re-run. **Never fabricated:** these are the real observed results.
+**Problems:** none blocking. The floor is a heuristic (a single global cosine cutoff), not a relevance
+model; that and the other remaining limitations are recorded in `docs/TASK_018_REPORT.md` §7 and
+`docs/PROJECT_STATE.md` §8.
+**Git commit:** **none** — no staging, commit or push (owner review pending). HEAD remains `2818088`.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

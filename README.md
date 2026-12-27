@@ -200,7 +200,7 @@ All variables are documented in `.env.example` (root) and `services/api/.env.exa
 - `GITHUB_TOKEN` (optional; public repos need none), `GITHUB_API_BASE`, `GITHUB_RAW_BASE`, `GITHUB_TIMEOUT_SECONDS`, `GITHUB_API_MAX_BYTES` — GitHub REST/raw endpoints, timeout and API-response cap (the token is a secret; never committed or logged)
 - `GITHUB_MAX_FILES`, `GITHUB_MAX_FILE_BYTES`, `GITHUB_MAX_TOTAL_BYTES` — repository ingestion caps (file count, per-file size, total size)
 - `GITHUB_ALLOWED_EXTENSIONS`, `GITHUB_EXCLUDED_DIRS` — allowed file extensions and excluded directory names
-- `RAG_TOP_K`, `RAG_TEMPERATURE` — chunks retrieved per question (1–20) and answer temperature
+- `RAG_TOP_K`, `RAG_TEMPERATURE`, `RAG_MIN_SCORE` — chunks retrieved per question (1–20), answer temperature, and the relevance floor (cosine similarity below this is discarded before grounding; `0.0` disables it; default `0.3`)
 - `REDIS_URL` — Redis (ARQ job-queue) broker URL; defaults to `redis://127.0.0.1:6379/0` (the default is IPv4 on purpose — on Windows `localhost` resolves to `::1` first and the connect hangs, see `docs/DECISIONS.md`)
 - `JOB_QUEUE_NAME`, `JOB_TIMEOUT_SECONDS`, `JOB_RESULT_RETENTION_SECONDS`, `JOB_MAX_CONCURRENCY`, `JOB_MAX_TRIES`, `JOB_RETRY_DEFER_SECONDS`, `REDIS_CONNECT_TIMEOUT_SECONDS` — ARQ worker: queue name, per-job timeout, how long a finished job stays pollable, concurrency, bounded retry count/backoff and the Redis connect timeout
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
@@ -233,7 +233,8 @@ vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`), the chunk
 (`test_documents_api.py`), the upload-policy unit tests (`test_uploads.py`), the URL-fetch/SSRF unit tests
 (`test_url_fetch.py`), the URL-API tests (`test_documents_url_api.py`), the GitHub fetch/selection unit
 tests (`test_github_fetch.py`), the GitHub-API tests (`test_documents_github_api.py`), the
-retrieval-service tests (`test_retrieval.py`), the RAG-service tests (`test_rag.py`), the chat-API tests
+retrieval-service tests (`test_retrieval.py`), the RAG-service tests (`test_rag.py`), the retrieval-quality
+evaluation (`test_retrieval_quality.py`), the chat-API tests
 (`test_chat_api.py`), the job-API tests (`test_jobs_api.py`) and the worker tests (`test_worker.py`) — all
 backed by `httpx.MockTransport` and, for the job tests, a **mocked Redis/ARQ** (the URL and GitHub tests
 also mock DNS; no live website, GitHub API or Redis is contacted).
@@ -243,7 +244,10 @@ round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_
 round-trip (`test_rag_live.py`) and the live GitHub round-trip (`test_github_live.py`) additionally need
 Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 015 incl. its reliability review, Redis + Qdrant + Ollama up): **323
+Latest verified live run (Task 018 RAG retrieval-quality audit, Redis + Qdrant + Ollama up): **335
+passed, 0 skipped** — including the new deterministic retrieval-quality evaluation and the live RAG
+round-trip (which passed with the default relevance floor of `0.3`, confirming genuine retrieval is not
+regressed). Earlier verified live run (Task 015 incl. its reliability review, Redis + Qdrant + Ollama up): **323
 passed, 0 skipped** — the live Ollama tests, the live Qdrant round-trip, the live document-ingestion
 round-trip, the live upload round-trip, the live RAG round-trip and the live GitHub round-trip all ran,
 plus a real end-to-end job submission → worker execution → status check against the live Redis. Earlier

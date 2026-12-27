@@ -38,7 +38,12 @@ checked by lint + type-check + production build, and **verified live** against a
 **Task 017** (the Search / Ask surface: an `ask()` call in `apps/web/lib/api.ts` and a
 `components/ask-form.tsx` that returns the grounded answer plus its citations, composed into the landing
 page — implemented, checked the same way, and **verified live** against the API on `127.0.0.1:8001`;
-**committed and pushed** as `bd2467b` + `ae9af7c`).
+**committed and pushed** as `bd2467b` + `ae9af7c`, with the publication-state docs commit `2818088`) and
+**Task 018** (RAG retrieval quality audit: a deterministic evaluation `services/api/tests/test_retrieval_quality.py`
+and a configurable relevance floor `Settings.rag_min_score`, default `0.3`, applied by
+`RetrievalService._apply_relevance_floor` so weak/noise hits no longer ground answers and the honest
+insufficient-context reply is reachable — **implemented and validated, 335 passed / 0 skipped + Ruff
+clean, but NOT committed**; owner review pending).
 Multi-page crawling and async ingestion for raw text/uploaded files have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
@@ -72,7 +77,7 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **323 passed, 0 skipped** (Task 015 incl. its reliability review, live stack up — the live Ollama tests, the live
+- Backend tests: **335 passed, 0 skipped** (Task 018, live stack up — the live Ollama tests, the live
   Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip, the live upload
   round-trip and the live GitHub round-trip all ran). When Ollama/Docker are down the live tests **skip**
   for that honest reason.
@@ -89,7 +94,11 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   `app/services/rag.py` (`RagService`: controlled numbered prompt → grounded answer via the local
   `qwen2.5:3b-instruct`, with `Citation`s built from the retrieved chunks — never fabricated) and
   `app/routers/chat.py` (`POST /chat/ask`). Top-k / temperature come from `RAG_TOP_K` (default 4) and
-  `RAG_TEMPERATURE` (default 0.0). No context ⇒ a fixed "insufficient" answer, no model call.
+  `RAG_TEMPERATURE` (default 0.0). **Task 018** added a relevance floor: `RAG_MIN_SCORE` (default `0.3`,
+  `0.0` disables) drops retrieved chunks scoring below it (`RetrievalService._apply_relevance_floor`), so
+  a question with no genuinely relevant context falls through to the fixed "insufficient" answer with no
+  model call instead of being grounded in weak noise. No context (or every chunk below the floor) ⇒ the
+  fixed "insufficient" answer, no model call.
 - **A file-upload source exists** and is **verified live** (Task 011): `app/services/uploads.py`
   (`read_bounded`: bounded chunked read → 413 without buffering the whole body; `extract_text`: fail-closed
   MIME policy → UTF-8 decode) and the `POST /documents/upload` multipart route on
@@ -169,15 +178,22 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
 - **The foundation, handover, vector-store, ingestion, RAG, GitHub, readiness, jobs, frontend-ingestion and
   search/ask commits are on `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`,
   `e271845`, `03ad032`, `7f44cab`, `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`,
-  `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b` and `ae9af7c` are
-  on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with `origin/main` (remote
-  HEAD `ae9af7c`). **Task 017 is committed and pushed** — the working tree was clean after publication.
+  `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b`, `ae9af7c` and
+  `2818088` are on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with
+  `origin/main` (remote HEAD `2818088`). **Task 017 is committed and pushed.** **Task 018 is implemented and
+  validated but NOT committed** — its changes (see below) are the only uncommitted work in the tree.
 - **Tasks 009–017 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
   `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`, plus the Task 015
-  publication-state commit `0e11be9`, the Task 016 feature/docs commits `898263b`+`603b0f9` and the Task 017
-  feature/docs commits `bd2467b`+`ae9af7c`).
+  publication-state commit `0e11be9`, the Task 016 feature/docs commits `898263b`+`603b0f9`, the Task 017
+  feature/docs commits `bd2467b`+`ae9af7c` and the Task 017 publication-state docs commit `2818088`).
   **Task 015 is complete, reviewed, verified live and published. Tasks 016 and 017 are committed and pushed.**
   **Task 017 is implemented, reviewed (lint + type-check + build + live integration) and published.**
+  **Task 018** (relevance floor + deterministic retrieval-quality evaluation) is **implemented and validated
+  (335 passed, 0 skipped; Ruff clean) but NOT committed** — uncommitted files: modified `README.md`,
+  `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `services/api/app/config.py`,
+  `services/api/app/services/rag.py`, `services/api/app/services/retrieval.py`,
+  `services/api/tests/test_retrieval.py`; new `docs/TASK_018_REPORT.md`,
+  `services/api/tests/test_retrieval_quality.py`.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -234,7 +250,7 @@ be running for `/health/ready`; readiness is 503 if either is unavailable.
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 323 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 335 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -245,9 +261,11 @@ npx tsc --noEmit
 The **unit** tests (`test_health.py`, `test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
 `test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_url_fetch.py`,
 `test_github_fetch.py`, `test_documents_api.py`, `test_documents_url_api.py`, `test_documents_github_api.py`,
-`test_jobs_api.py`, `test_worker.py`, `test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use
+`test_jobs_api.py`, `test_worker.py`, `test_retrieval.py`, `test_retrieval_quality.py`, `test_rag.py`,
+`test_chat_api.py`) use
 `httpx.MockTransport` (the URL and GitHub tests
-also mock DNS; the job tests mock Redis/ARQ) and always run. The
+also mock DNS; the job tests mock Redis/ARQ; the retrieval-quality evaluation fakes only the vector store
+and the chat HTTP call) and always run. The
 live integration tests (`test_ollama.py`, `test_qdrant_live.py`, `test_ingestion_live.py`,
 `test_upload_live.py`, `test_rag_live.py`, `test_github_live.py`) run when Ollama (and, for the
 Qdrant/ingestion/upload/RAG/GitHub ones, Qdrant) is up and the approved models are installed; they skip
@@ -267,7 +285,13 @@ only for that reason.
 
 ## 8. The currently approved task
 
-**No task is currently approved to execute.** **Task 017** (Search / Ask UI: the `ask()` call in the typed
+**No task is currently approved to execute.** **Task 018** (RAG retrieval quality audit: a deterministic
+evaluation `services/api/tests/test_retrieval_quality.py`, a configurable relevance floor
+`Settings.rag_min_score` default `0.3` applied by `RetrievalService._apply_relevance_floor`, three
+regression tests in `services/api/tests/test_retrieval.py`, and a `README`/`DECISIONS`/docs update) is
+**implemented and validated** (backend `pytest` **335 passed, 0 skipped** live; Ruff `All checks passed!`)
+but **NOT committed** — owner review pending; HEAD remains `2818088`. **Task 017** (Search / Ask UI: the
+`ask()` call in the typed
 client `apps/web/lib/api.ts`, the surface `apps/web/components/ask-form.tsx` and the composition in
 `apps/web/app/page.tsx`) is **implemented, checked** (`npm run lint` + `npx tsc --noEmit` clean, `npm run
 build` succeeded) **and verified live** — the **real** `ask()` (compiled with `tsc`, run under Node) was
@@ -275,7 +299,8 @@ driven against a live backend on `127.0.0.1:8001` (API + Redis + Qdrant + Ollama
 returned empty `sources` + the fixed insufficient message, a relevant question returned the grounded answer
 with one citation, a whitespace-only question returned `422`, and an unreachable base URL returned
 `ApiError status 0`; the test document was removed (collection back to 0 points) and `sentinel` on `:8000`
-was untouched. Task 017 is **committed and pushed** (`bd2467b` feature + `ae9af7c` docs). **Task 016** (frontend ingestion +
+was untouched. Task 017 is **committed and pushed** (`bd2467b` feature + `ae9af7c` docs, plus the
+publication-state docs commit `2818088`). **Task 016** (frontend ingestion +
 job-status UI: the typed client `apps/web/lib/api.ts`, the polling hook `apps/web/lib/use-job-poll.ts`, the
 ingestion form `apps/web/components/ingest-form.tsx` and the job-status panel
 `apps/web/components/job-status.tsx`, composed into `apps/web/app/page.tsx`) is **implemented, checked and
@@ -297,8 +322,9 @@ verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`).
 an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 (file-upload ingestion, incl.
 the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
 `7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
-and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (candidates for Task 018), which are
-**proposed and awaiting owner approval**. Do not begin a new task, commit, or push until the owner
+and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (candidates for Task 019), which are
+**proposed and awaiting owner approval**. Task 018 is implemented and validated but **uncommitted** (owner
+review pending). Do not begin a new task, commit, or push until the owner
 approves.
 
 ## 9. How to update documentation after you finish
