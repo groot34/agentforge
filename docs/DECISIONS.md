@@ -207,3 +207,66 @@ to ground a small local model and to make "insufficient context" a first-class o
 from retrieved chunks — rather than asking the model to cite — makes fabricated citations structurally
 impossible. The helper move removes duplication of the filter shape and the `document_id` convention
 without adding a dependency.
+
+## 2026-12-27 — `python-multipart` added for file uploads — Task 011
+
+**Context.** The first real ingestion *source* — a user uploading a text-like file — needs a
+`multipart/form-data` endpoint. FastAPI/Starlette parse multipart bodies through `python-multipart`, which
+was not installed; a multipart route fails at import without it. `AGENTS.md` §9 requires an explicit,
+recorded decision for any new dependency.
+
+**Decision.** Add **`python-multipart>=0.0.9,<1.0`** to `services/api/pyproject.toml` (and install it) as
+the *only* new dependency for Task 011, with the owner's explicit authorisation. No other dependency was
+added. The upload is validated and decoded by plain-Python code (`app/services/uploads.py`); only the
+multipart *parsing* is delegated to the library.
+
+**Rationale.** Multipart parsing is a framework requirement, not a feature choice — FastAPI/Starlette
+cannot accept file uploads without it, and re-implementing a hardened multipart parser by hand would be
+less safe and more code. The arms-length alternative (base64-encoding file bytes into a JSON body) was
+rejected: it dodges the standard upload contract (`Content-Type: multipart/form-data`), inflates payloads
+by ~33%, and diverges from what the planned ARQ/Redis job queue and any browser client will send. Keeping
+the constraint range-pinned and recorded here satisfies the dependency rule with a single, well-justified
+addition.
+
+## 2026-12-27 — Fail-closed upload validation in a dedicated, HTTP-agnostic helper — Task 011
+
+**Context.** An uploaded file is untrusted external input. `AGENTS.md` §7 requires upload **size + MIME
+allowlist** validation and a fail-closed, default-deny posture; validation must happen *before* any
+embedding or storage so a rejected upload cannot leave a partial document in Qdrant.
+
+**Decision.** Add `app/services/uploads.py` with `extract_text(data, content_type, settings)` — a small,
+pure helper that enforces the policy in one place and raises a typed `UploadError` carrying the HTTP
+status (413 oversize, 415 unsupported/missing media type, 422 empty/undecodable). The module stays
+**HTTP-agnostic** (no FastAPI import); `app/main.py` registers a single `UploadError` handler that turns it
+into the right 4xx JSON. The policy lives in `Settings` (`UPLOAD_MAX_BYTES` default **2 000 000**;
+`UPLOAD_ALLOWED_MIME` default `text/plain,text/markdown,text/csv`), and a validator rejects an empty
+allowlist. Only *text-like* formats are accepted; PDF/DOCX are a separate, approval-gated task.
+
+**Rationale.** One funnel for the policy keeps routers thin and the behaviour unit-testable without a live
+server, consistent with the Task 008/009/010 service boundaries. Failing closed *before* embedding means an
+oversize or wrong-typed file costs nothing and writes nothing. Carrying the status on `UploadError` keeps
+the HTTP concern in the HTTP layer while giving the caller a precise, actionable 4xx. Restricting to
+text-like MIME types avoids adding a PDF/DOCX parser dependency and matches the roadmap's "text first" order.
+
+## 2026-12-27 — Enforce the upload size limit by bounded chunked reading — Task 011 review
+
+**Context.** A security review of Task 011 found that the size limit was enforced **after** buffering: the
+route called `await file.read()` (a full in-memory copy of the upload) and only then compared the length to
+`UPLOAD_MAX_BYTES`. An oversized (or malicious) upload could therefore exhaust memory before the 413 — a
+resource-exhaustion risk on an unauthenticated endpoint.
+
+**Decision.** Add `read_bounded(reader, *, max_bytes, chunk_size=UPLOAD_CHUNK_SIZE)` to
+`app/services/uploads.py`. It pulls the upload in fixed 64 KiB chunks and raises `UploadError(413)` as soon
+as the running total exceeds `max_bytes`, so the body is never fully buffered. To keep the module
+HTTP-agnostic, the reader is typed with a tiny local `AsyncByteReader` `Protocol` (`async def read(size)`)
+instead of importing `UploadFile`. `extract_text` keeps its own size check as defence in depth. No new
+dependency, no API/response change.
+
+**Rationale.** Bounding the read is the minimal, dependency-free way to make the configured limit actually
+protect the server: the endpoint's memory use becomes ≤ `UPLOAD_MAX_BYTES` regardless of upload size, and
+rejection still happens before any embedding or Qdrant write. A `Protocol` keeps the HTTP-agnostic boundary
+intact and the helper trivially testable without a live server. Starlette's multipart parser still spools
+the whole body to a temp file before the route runs (its `max_part_size` caps form fields, not file parts),
+so a truly early rejection would need a `Content-Length` pre-check / ASGI middleware or a server-level body
+limit — deliberately **out of scope** for this focused fix and recorded as a residual limitation in
+`docs/TASK_011_REPORT.md` §11.

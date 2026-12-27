@@ -400,4 +400,103 @@ committing are left uncommitted.
 
 ---
 
+## Task 011 — File-upload ingestion source
+
+**Date:** 2026-12-27
+**Work completed:**
+- Added `app/services/uploads.py`: a small, **HTTP-agnostic** fail-closed upload gate.
+  `normalize_mime(content_type)` strips parameters and lowercases; `extract_text(*, data, content_type,
+  settings)` enforces the policy and decodes UTF-8 text, raising a typed `UploadError(message,
+  status_code=...)` — oversize **413**, missing/disallowed MIME **415**, empty/undecodable **422**. Nothing
+  is executed, rendered or fetched; validation happens **before** any embedding/storage, so a rejected
+  upload writes nothing to Qdrant.
+- Extended `Settings` (`app/config.py`): `upload_max_bytes` (default **2 000 000**, `gt=0`) and
+  `upload_allowed_mime` (default `text/plain,text/markdown,text/csv`) plus an `upload_allowed_mime_list`
+  property and a `model_validator` rejecting an empty allowlist. Added both to `.env.example` and
+  `services/api/.env.example`.
+- Added `POST /documents/upload` (multipart) to `app/routers/documents.py`, returning the same
+  `IngestResponse` (201). It reads the file, calls `extract_text(...)`, parses the optional JSON `metadata`
+  form field (422 on invalid/non-object) and merges the uploaded `filename`, then delegates to the existing
+  `IngestionService.ingest()` — the ingestion funnel stays the single entry point.
+- Registered a single `UploadError` handler in `app/main.py` returning `{"detail": ...}` with the carried
+  status code, keeping the HTTP concern in the HTTP layer.
+- Added **`python-multipart>=0.0.9,<1.0`** to `services/api/pyproject.toml` (FastAPI/Starlette cannot parse
+  multipart bodies without it) — the **only** new dependency, explicitly approved by the owner and recorded
+  in `docs/DECISIONS.md`.
+- Tests: `test_uploads.py` (9 unit), the `# --- POST /documents/upload (Task 011) ---` section in
+  `test_documents_api.py` (+8 API, stub service incl. 201/413/415/422/503) and the live
+  `test_upload_live.py` (1, skips unless Qdrant + Ollama + embed model are present).
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, this entry and
+  the continuity files; created `docs/TASK_011_REPORT.md`.
+
+**Files created:** `services/api/app/services/uploads.py`, `services/api/tests/test_uploads.py`,
+`services/api/tests/test_upload_live.py`, `docs/TASK_011_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/routers/documents.py`, `services/api/pyproject.toml`,
+`services/api/tests/test_documents_api.py`, `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`,
+`.env.example`, `services/api/.env.example`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`,
+`docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest -q -rs`; `pytest tests/test_uploads.py tests/test_documents_api.py -q`;
+`ruff check app tests`; `uvicorn app.main:app --host 127.0.0.1 --port 8010` + live multipart HTTP calls
+(upload / search / delete) and rejection probes (oversize / bad MIME / empty / undecodable);
+`curl`/`Invoke-RestMethod` against Qdrant to confirm cleanup.
+**Tests and results:** `pytest -q -rs` → **104 passed in 52.16s** (0 skipped — the live Ollama tests, the
+live Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip and the new live
+upload round-trip all ran). The 18 new tests pass (9 upload unit, 8 documents-API upload, 1 live).
+`ruff check app tests` → **All checks passed!** Live HTTP (port 8010): upload a Markdown file → **201**
+`upload-manual-1 chunks=1`; search → top hit `document_id=upload-manual-1 filename=notes.md`; oversize →
+**413**; bad MIME → **415**; empty → **422**; undecodable → **422**; delete → `{"deleted":1}`; search after
+delete → 0. Cleanup: `agentforge_chunks` back to **0** points (`status=green points_count=0`); only the
+production collection existed.
+**Problems:** `python-multipart` was absent and needed the owner's explicit approval before adding (given;
+recorded in `docs/DECISIONS.md`). Two ruff **UP012** errors (`"...".encode("utf-8")` in
+`test_uploads.py`/`test_upload_live.py`) were fixed by using bytes literals. Host port 8000 was again
+occupied by an unrelated local container, so the API was bound to `127.0.0.1:8010` for the HTTP checks
+(default-port deviation only).
+**Git commit:** none — the workspace holds the uncommitted Task 011 change set (awaiting owner review;
+do not commit or push).
+
+---
+
+## Task 011 (review) — Upload security review & size-limit hardening
+
+**Date:** 2026-12-27
+**Work completed:**
+- Reviewed the complete `POST /documents/upload` lifecycle: multipart parsing → reading → MIME check →
+  size check → UTF-8 decode → metadata merge → `IngestionService` → Qdrant.
+- **Finding (Medium–High):** the size limit was enforced **after** buffering. The route did
+  `data = await file.read()` (full in-memory copy) and only then `extract_text` compared `len(data)` to
+  `UPLOAD_MAX_BYTES`, so an oversized/unauthenticated upload could exhaust memory before the 413.
+- **Fix:** added `read_bounded(reader, *, max_bytes, chunk_size=64 KiB)` to `app/services/uploads.py`
+  (with an `AsyncByteReader` `Protocol`, keeping the module HTTP-agnostic) which reads the upload in
+  bounded chunks and raises `UploadError(413)` as soon as the running total exceeds the limit, so the body
+  is never fully buffered. The route now calls `read_bounded(file, max_bytes=service.settings.upload_max_bytes)`
+  instead of `await file.read()`. API behaviour and the 413/415/422/503 responses are unchanged.
+- Verified the other boundaries are intact (missing/spoofed MIME → 415; a spoof only affects the allowlist
+  decision and the bytes must still decode as UTF-8; empty/undecodable → 422; non-object metadata → 422;
+  `filename` is metadata only; a rejected upload never calls `ingest`, so no embeddings/points; existing
+  `IngestionService` rollback still removes partial points on mid-ingestion failure).
+- Noted a **residual** limitation (documented): Starlette 1.10 spools the whole multipart file part to a
+  temp file *before* the endpoint runs (`max_part_size` caps fields, not file parts; uvicorn sets no body
+  cap), so an early hard cap needs a `Content-Length` pre-check/middleware or a server-level limit — out of
+  scope for this focused fix.
+- Tests: added 5 `read_bounded` unit tests (at-limit, over-limit, empty, bounded-stream, bad chunk size) to
+  `test_uploads.py` and 2 API tests (file exactly at the limit accepted; one byte over → 413 with no
+  ingestion) to `test_documents_api.py`.
+
+**Files created:** none.
+**Files modified:** `services/api/app/services/uploads.py`, `services/api/app/routers/documents.py`,
+`services/api/tests/test_uploads.py`, `services/api/tests/test_documents_api.py`, `docs/TASK_011_REPORT.md`,
+`docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest tests/test_uploads.py tests/test_documents_api.py -q`; `pytest -q -rs`;
+`ruff check app tests`.
+**Tests and results:** focused run `30 passed in 0.72s`; full suite `pytest -q -rs` → **111 passed in
+62.07s** (0 skipped). `ruff check app tests` → **All checks passed!**
+**Problems:** none. No new dependency was needed (the bounded reader uses the standard library / existing
+`Protocol` typing).
+**Git commit:** none — still the uncommitted Task 011 change set (owner review pending; do not commit or
+push).
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

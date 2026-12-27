@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 010 — RAG pipeline implemented + verified live; **not committed**).
+**Last updated:** 2026-12-27 (Task 011 — file-upload ingestion source implemented + verified live; **not committed**).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -18,12 +18,15 @@ real ingestion step: configurable text chunking plus a document-ingestion servic
 store, with document-level delete) exposed at `POST /documents/ingest` and
 `DELETE /documents/{document_id}`. **Task 010** added the answering half of the loop: a retrieval
 service and a grounded-generation RAG service exposed at `POST /chat/ask` (local `qwen2.5:3b-instruct`,
-answers restricted to retrieved context, citations built from the retrieved chunks). External fetchers
-(GitHub/URL/file) and background jobs have **not** started yet.
+answers restricted to retrieved context, citations built from the retrieved chunks). **Task 011** added
+the first real ingestion *source*: `POST /documents/upload` (multipart) accepts a text-like file, enforces
+a fail-closed size + MIME policy and decodes it (`app/services/uploads.py`) before feeding the existing
+`IngestionService`. GitHub/URL fetchers and background jobs have **not** started yet.
 
-Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push) and the
-push-the-documentation-commit task are complete; the foundation, handover, vector-store, ingestion and
-post-ingestion-docs commits are **pushed** to `origin/main` (see §11).
+Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
+push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
+docs commits) plus Task 010C (publish RAG implementation) are complete; the foundation, handover,
+vector-store, ingestion and RAG commits are **pushed** to `origin/main` (see §11).
 
 The project runs two parallel **engineering tracks** — AI application engineering (the phases below)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation in free
@@ -50,6 +53,8 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Retrieval service (`app/services/retrieval.py`): embed question → filtered top-k search → typed chunks | Implemented, **Verified live** (Task 010 unit + live round-trip) |
 | Backend | RAG service (`app/services/rag.py`): controlled numbered prompt → grounded answer + citations | Implemented, **Verified live** (Task 010) |
 | Backend | Chat API (`POST /chat/ask`): validated request/response, 422/503 handling | Implemented, **Verified live** via real HTTP (Task 010) |
+| Backend | Upload validation (`app/services/uploads.py`): bounded chunked read (`read_bounded`, oversize → 413 without full buffering) + fail-closed MIME policy, UTF-8 decode | Implemented, Tested (unit) |
+| Backend | Upload API (`POST /documents/upload`): multipart ingest with 413/415/422 rejection | Implemented, **Verified live** via real HTTP (Task 011) |
 | Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
@@ -79,7 +84,7 @@ AgentForge/
 │       │   ├── clients.py        # shared httpx client + Qdrant client factories & dependencies
 │       │   ├── routers/health.py # /health, /health/ready
 │       │   ├── routers/vector.py # /vector/* (upsert, search, retrieve, delete)
-│       │   ├── routers/documents.py # /documents/* (ingest, delete document)
+│       │   ├── routers/documents.py # /documents/* (ingest, upload, delete document)
 │       │   ├── routers/chat.py   # /chat/ask (RAG question answering)
 │       │   └── services/
 │       │       ├── ollama.py       # generate_response(), generate_embedding()
@@ -87,9 +92,10 @@ AgentForge/
 │       │       ├── vector_store.py # VectorStore (embed + store/search/delete) + DOCUMENT_ID_KEY
 │       │       ├── chunking.py     # chunk_text() (pure: size + overlap)
 │       │       ├── ingestion.py    # IngestionService (chunk → embed → store + rollback)
+│       │       ├── uploads.py      # extract_text() (fail-closed upload policy + decode)
 │       │       ├── retrieval.py    # RetrievalService (embed question → filtered top-k chunks)
 │       │       └── rag.py          # RagService (retrieve → prompt → grounded answer + citations)
-│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, documents, retrieval, rag, chat (unit + live)
+│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, documents, retrieval, rag, chat (unit + live)
 │       ├── pyproject.toml
 │       └── .env.example
 ├── infra/
@@ -106,6 +112,7 @@ AgentForge/
 | FastAPI | `>=0.115,<1.0` |
 | Pydantic / pydantic-settings | `>=2.7,<3.0` / `>=2.3,<3.0` |
 | httpx / uvicorn | `>=0.27,<1.0` / `>=0.30,<1.0` (uvicorn[standard]) |
+| python-multipart | `>=0.0.9,<1.0` (added in Task 011 for `multipart/form-data` uploads) |
 | Node.js / npm | 24.12.0 / 10.8.0 |
 | Next.js / React | 16.5.1 / 19.3.1 |
 | TypeScript / Tailwind CSS | 5.x / 4.3.3 |
@@ -119,6 +126,9 @@ existing `httpx` client (see `docs/DECISIONS.md`). Task 009 likewise added **no 
 chunker is a pure standard-library module (`app/services/chunking.py`) and Qdrant filter-delete uses
 the same REST client. Task 010 also added **no dependency**: retrieval reuses `VectorStore.search`,
 generation reuses the existing `generate_response`, and the prompt/citation logic is plain Python.
+Task 011 added **one** dependency, **`python-multipart`** (FastAPI/Starlette cannot parse
+`multipart/form-data` uploads without it) — explicitly approved by the owner and recorded in
+`docs/DECISIONS.md`; the upload *validation* itself is plain Python (`app/services/uploads.py`).
 
 ## 5. Model installation status
 
@@ -147,6 +157,33 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live run — Task 011, 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+111 passed in 62.07s
+```
+
+- **111 passed, 0 skipped.** All live tests ran: the 3 live Ollama tests (`test_ollama.py`), the live
+  Qdrant round-trip (`test_qdrant_live.py`), the live document-ingestion round-trip
+  (`test_ingestion_live.py`), the live RAG round-trip (`test_rag_live.py`) and the live upload
+  round-trip (`test_upload_live.py::test_upload_ingestion_roundtrip`).
+- The 25 new Task 011 tests: `test_uploads.py` 14 (unit — 9 validation + 5 for the size-limit hardening),
+  `test_documents_api.py` +10 (upload section), `test_upload_live.py` 1 (live). The count rose from 104 to
+  111 when the **upload size-limit hardening** was added (bounded chunked read; see §2 and the Task 011
+  report §11).
+- `ruff check app tests` → **All checks passed!** Frontend `npm run lint` / `npx tsc --noEmit` unchanged
+  by this task (backend-only change).
+
+Live manual verification (Task 011, via the running API on `127.0.0.1:8010` — port 8000 was occupied by
+an unrelated local container): `POST /documents/upload` (a Markdown file) → **201**
+`{'document_id': 'upload-manual-1', 'chunks': 1, ...}`; `POST /vector/search` → top hit
+`document_id=upload-manual-1 filename=notes.md`; oversize body → **413**; disallowed content type →
+**415**; empty file → **422**; undecodable bytes → **422**; `DELETE /documents/upload-manual-1` →
+`{"deleted": 1}`; searching again → 0 hits. After cleanup `agentforge_chunks` held **0** points
+(`points_count=0`, status green) and no leftover test collections existed.
 
 ### Live run — Task 010, 2026-12-27 (all services up)
 
@@ -240,6 +277,13 @@ temperature, the model **not** being called when there is no context, and empty-
 (RAG); and the `/chat/ask` status codes (200/422/503) including whitespace-only and out-of-range
 `top_k` (chat API).
 
+Task 011 unit tests assert, with no live service: MIME normalisation (parameters stripped, lowercased,
+missing → `""`); `extract_text` accepting valid UTF-8 and every configured type; and fail-closed
+rejection with the right status — oversize → 413, disallowed/missing MIME → 415, empty/undecodable →
+422. The `/documents/upload` API tests (a stub service) assert 201 + ingestion, JSON metadata merged
+with the filename, 422 on invalid/non-object metadata JSON, and 413/415/422 for oversize/disallowed/
+empty uploads plus 503 when the backend fails.
+
 Startup resilience check (Task 008, Qdrant unreachable): the lifespan logged
 `WARNING app.main Qdrant unavailable at startup; collection not ensured: Qdrant request failed: All connection attempts failed`
 and still initialised the app (`STARTUP_OK`).
@@ -250,9 +294,15 @@ Qdrant round-trip.
 
 ## 8. Known limitations (honest)
 
-- **No external fetchers** — there are no GitHub/URL/file-upload sources and no ARQ/Redis job queue. Text
-  must be submitted directly to `POST /documents/ingest` (or `/vector/points`). Chunking itself now
-  exists (Task 009).
+- **No external fetchers** — there are no GitHub/URL fetchers and no ARQ/Redis job queue. A user can now
+  **upload a text-like file** (`POST /documents/upload`, Task 011), and text can also be submitted directly
+  to `POST /documents/ingest` (or `/vector/points`). Chunking and file upload now exist (Tasks 009/011).
+- **Uploads are text-like only** — the allowlist is `text/plain`, `text/markdown`, `text/csv`; PDF/DOCX/
+  Office or any binary format is rejected (415) until a parser dependency is separately approved. The whole
+  body is read into memory before validation (bounded by `UPLOAD_MAX_BYTES`, default 2 000 000 bytes).
+- **Upload ingestion is synchronous and single-request** — like `/documents/ingest`, the uploaded text is
+  embedded chunk-by-chunk in the request; there is no batching, progress reporting or retry. Size is checked
+  before embedding, so a rejected upload writes nothing to Qdrant.
 - **Ingestion is synchronous and single-request** — a large document is embedded chunk-by-chunk in the
   request; there is no batching, progress reporting or retry. On failure the already-stored chunks of
   that document are rolled back best-effort (a rollback that itself fails is logged, not raised).
@@ -278,24 +328,27 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 010** (retrieval + RAG + `/chat/ask`, code + tests + docs, incl. the Task 010B
-prompt hardening) is complete, verified live (86 passed, 0 skipped) and **committed** as `03ad032` — not
-pushed. Task 009 (text chunking + document ingestion, code + tests + docs) is complete, verified live,
-and **pushed** (`3d9ffb7` feature + `e271845` docs). `qwen3:14b` (~9.3 GB, not approved) still occupies
-disk but was not touched.
+None blocking. **Task 011** (file-upload ingestion source: `POST /documents/upload` + fail-closed upload
+policy + bounded size-limit hardening, code + tests + docs) is complete and verified live (111 passed,
+0 skipped) — **not committed**.
+**Task 010** (retrieval + RAG + `/chat/ask`, incl. the Task 010B prompt hardening) is complete, verified
+live, and **pushed** (`03ad032` feature + `7f44cab` docs). Task 009 (text chunking + document ingestion) is
+complete, verified live, and **pushed** (`3d9ffb7` feature + `e271845` docs). `qwen3:14b` (~9.3 GB, not
+approved) still occupies disk but was not touched.
 
 ## 10. What is implemented vs. tested vs. unverified (summary)
 
 - **Implemented + Tested (live):** settings/config, lifespan HTTP client, health endpoints, Ollama chat
   and 768-dim embeddings, the Qdrant REST client, the vector store service, the `/vector/*` API, the
   startup collection bootstrap (Task 008A), the text chunker, the document ingestion service
-  (chunk → embed → store with rollback) and the `/documents/*` API (Task 009), and — from Task 010 — the
-  retrieval service, the RAG service and the `/chat/ask` API (grounded answer + citations), all
-  exercised against the real stack.
+  (chunk → embed → store with rollback) and the `/documents/*` API (Task 009), the retrieval service,
+  the RAG service and the `/chat/ask` API (grounded answer + citations) (Task 010), and — from Task 011 —
+  the fail-closed upload validation (bounded chunked read `read_bounded` + MIME policy + UTF-8 decode,
+  `app/services/uploads.py`) and the `POST /documents/upload` API, all exercised against the real stack.
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
-- **Not implemented:** external fetchers (GitHub/URL/file), background jobs (ARQ/Redis), reranking /
-  hybrid retrieval, streaming answers, Postgres/Redis clients, agents.
+- **Not implemented:** external fetchers (GitHub/URL), background jobs (ARQ/Redis), PDF/DOCX ingestion,
+  reranking / hybrid retrieval, streaming answers, Postgres/Redis clients, agents.
 
 ## 11. Git & remote status
 
@@ -308,11 +361,12 @@ disk but was not touched.
 | Ingestion commit | `3d9ffb7a1287d025fbf0663ab5a5893a34a8e06a` (`feat(api): add text chunking and /documents endpoints`) |
 | Ingestion docs commit | `e271845af543a8203f62e5a0368cb2508aa3ed39` (`docs: record verified document ingestion implementation`) |
 | RAG commit | `03ad032c21929f9c5423b4a4517d867a680beb01` (`feat(api): add retrieval and RAG question answering`) |
+| RAG docs commit | `7f44cabe6cbeb5e4b00cf03ad96082f6134480cc` (`docs: record verified RAG implementation`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `e271845` — local `main` is **1 commit ahead** (`03ad032`, **not pushed**) |
+| Remote HEAD | `7f44cab` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
-The Task 008/008A/008D commits and the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits are
-**pushed** to `origin/main`. **Task 010** (retrieval + RAG + `/chat/ask`, incl. the Task 010B prompt
-hardening) is implemented, verified live (86 passed, 0 skipped), documented and **committed** as
-`03ad032` — **not yet pushed**. The commit-hash doc updates made after committing are the remaining
-**uncommitted documentation change**.
+The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
+**Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C) are **pushed** to
+`origin/main`. **Task 011** (file-upload ingestion source, incl. the `python-multipart` dependency and the
+bounded upload size-limit hardening) is implemented, verified live (111 passed, 0 skipped) and documented
+but **not committed** — the working tree holds the uncommitted Task 011 change set.
