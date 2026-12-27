@@ -92,12 +92,22 @@ class QdrantClient:
         *,
         json: Any | None = None,
         params: dict[str, Any] | None = None,
+        timeout: float | None = None,
     ) -> httpx.Response:
-        """Send a request to Qdrant, converting transport failures to QdrantError."""
+        """Send a request to Qdrant, converting transport failures to QdrantError.
+
+        ``timeout`` overrides the client's configured request budget for this one
+        call (e.g. a short readiness probe); when omitted the client's default is
+        used.
+        """
         url = f"{self._base_url}{path}"
         try:
             return await self._http.request(
-                method, url, json=json, params=params, timeout=self._timeout
+                method,
+                url,
+                json=json,
+                params=params,
+                timeout=self._timeout if timeout is None else timeout,
             )
         except httpx.HTTPError as exc:
             logger.error("Qdrant %s %s failed: %s", method, path, exc)
@@ -325,10 +335,17 @@ class QdrantClient:
         points = await self.scroll(key=key, value=value, page_size=page_size)
         return [point["id"] for point in points]
 
-    async def is_ready(self) -> bool:
-        """Return True when Qdrant answers its readiness probe."""
+    async def is_ready(self, *, timeout: float | None = None) -> bool:
+        """Return True when Qdrant answers its readiness probe (``GET /readyz``).
+
+        Readiness is determined by the HTTP status: Qdrant returns ``200`` only
+        when it is ready and a non-success status otherwise. A transport failure
+        (unreachable, timeout) is reported as ``False`` rather than raised, so an
+        unexpected Qdrant response can never break a caller's health check.
+        ``timeout`` optionally bounds the probe for this one call.
+        """
         try:
-            resp = await self._send("GET", "/readyz")
+            resp = await self._send("GET", "/readyz", timeout=timeout)
         except QdrantError:
             return False
         return resp.status_code < 400

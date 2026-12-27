@@ -197,3 +197,25 @@ async def test_is_ready_reflects_status() -> None:
         assert await qdrant.is_ready() is True
     async with _qdrant(down) as qdrant:
         assert await qdrant.is_ready() is False
+
+
+async def test_is_ready_applies_timeout_override() -> None:
+    """The optional ``timeout`` bounds the readiness probe for that one call."""
+    seen: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={"status": "ready"})
+
+    async with _qdrant(handler) as qdrant:
+        assert await qdrant.is_ready(timeout=2.5) is True
+
+    assert seen == [2.5]
+
+
+async def test_is_ready_reports_transport_failure_as_not_ready() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    async with _qdrant(handler) as qdrant:
+        assert await qdrant.is_ready() is False
