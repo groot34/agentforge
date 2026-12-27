@@ -354,3 +354,95 @@ taken; an egress proxy remains the strongest production posture.
 the Task 012 entry above. **Git caveat discovered during this review (unrelated to Task 012):** the
 working tree still contains the Task 012 change set on top of `c9fe25d` — nothing was committed or
 pushed by this review.
+
+## 2026-12-27 — GitHub repository ingestion reuses the SSRF guard with an approved-host allowlist — Task 013
+
+**Context.** The third ingestion *source* is a **GitHub repository** — a far larger and more varied input
+than a single URL or file. A repository reference is untrusted (it names a host and a path), the
+repository content is untrusted (arbitrary files, possible binaries and symlinks), and the a-priori
+suspicion is that a naive fetcher would either re-implement SSRF protection or introduce a crawler/clone
+with unbounded resource use. `AGENTS.md` §7 requires external-input validation and a default-deny posture;
+the task forbids building a crawler or cloning arbitrary repositories without strict limits, requires no
+mandatory token for public repos, and forbids new dependencies.
+
+**Decision.**
+- **Reuse the existing guard; do not build a second one.** `app/services/github_fetch.py` performs every
+  HTTP request through `url_fetch.validate_url` + `url_fetch.pinned_target` + `url_fetch.read_limited`
+  (the Module III guard), so GitHub fetches inherit the same scheme/credential/address validation,
+  IP-connection pinning (DNS-rebinding TOCTOU closed) and streaming size cap as `POST /documents/url`.
+  To share code without touching the public `fetch_text`, two Task 012 helpers were promoted from private
+  to public names (`_pinned_target` → `pinned_target`, `_read_limited` → `read_limited`) — a rename, not
+  a behaviour change.
+- **Approved hosts only.** The only hosts ever contacted are the configured `github_api_base`
+  (`api.github.com`) and `github_raw_base` (`raw.githubusercontent.com`); a parsed reference must be
+  exactly the `github.com` web host, and every request URL's host must be in the allowed set. The user
+  never chooses the host that is actually fetched.
+- **Immutable refs and an explicit file tree, not a crawler.** The ref is resolved to a **commit SHA**
+  (`/repos/{o}/{r}/commits/{ref}`), the recursive tree is read once
+  (`/repos/{o}/{r}/git/trees/{sha}?recursive=1`), and raw bodies are fetched from
+  `raw.githubusercontent.com/{o}/{r}/{sha}/{path}`. No recursive crawl, no tarball/`codeload` download, no
+  clone. Only regular-file blobs (`mode` `100644`/`100755`) are considered — symlinks (`120000`) and
+  submodules (`160000`) are skipped; `.git` history is never present in a git tree anyway.
+- **Fail-closed selection and hard caps.** A text/code **extension allowlist** plus an
+  excluded-directory denylist and a lockfile denylist bound what is read; `GITHUB_MAX_FILES`,
+  `GITHUB_MAX_FILE_BYTES`, `GITHUB_MAX_TOTAL_BYTES` and `GITHUB_API_MAX_BYTES` bound how much. Unsafe/
+  absolute/backslash paths are rejected. Per-file oversize/binary/empty is a **skip** with a reason, not a
+  fatal error, so a partial repository ingestion is reported honestly (`files_processed` / `files_skipped`
+  / `files_failed` + per-file lists).
+- **Deterministic, repository-scoped per-file identity with failure-safe replace-on-reingest (latest-state
+  identity).** Each file is its own document with id `<prefix>:<owner>/<repo>:<path>` (prefix = caller
+  `document_id`, else `github`) — the repository identity is part of the id, so two repositories ingested
+  under the same caller prefix cannot collide and files never mix under a single id. The id deliberately
+  **excludes the commit SHA**: a newer commit's version of a file targets the *same* id and **replaces** the
+  earlier content instead of accumulating a second, stale copy, while the commit that produced the current
+  content is recorded in metadata (`repository_commit`). This is the "latest-state" identity model — AgentForge
+  is a knowledge base over a repository's *current* content, so a search should return a file once, not one
+  stale hit per historical commit, and the id stays readable for `DELETE /documents/{id}`. Re-ingesting the
+  same repo/ref **replaces** a file's earlier chunks instead of duplicating them, and the replacement is
+  **failure-safe** (`IngestionService.replace_document`): the old chunk ids are snapshotted, the new content
+  is written under the same id, and only the superseded ids are deleted, so a failed embed/store never
+  destroys the previously valid document.
+- **Removed/renamed files are pruned after a complete listing.** Latest-state identity keeps exactly one
+  document per source path, so a newer commit that removes or renames a file would otherwise leave the
+  earlier file's chunks behind as stale, duplicated results. After the per-file loop the route calls
+  `IngestionService.prune_stale_documents` (over the new `QdrantClient.scroll` / `VectorStore.list_by_metadata`)
+  to delete the repository's documents whose `file_path` is no longer in the listing. Pruning runs **only for a
+  complete listing** (never when `limit_reached`, i.e. the local file-count cap was hit, and a truncated tree
+  already fails with 502), is scoped to the exact repository (`repository_url`) and to the ingested subpath
+  (`scope_prefix`), and never touches paths that are still present — so a file that failed to re-ingest keeps
+  its previous version. It is best-effort: a Qdrant failure is logged and never fails an otherwise-successful
+  request. (Rejected the alternative "immutable snapshot identity" — commit SHA in the id, one retained version
+  per commit — because it would need a retention/pruning policy, versioned collections and version-aware
+  retrieval, none of which the current product has.)
+- **A truncated recursive tree is refused, not ingested.** If GitHub reports the recursive tree as
+  `truncated` (repository too large to list completely) the request fails with **502** rather than silently
+  ingesting an incomplete repository; the local `GITHUB_MAX_FILES` cap is still surfaced via
+  `limit_reached`/`files_excluded`.
+- **Authoritative provenance metadata.** `source_type`, `repository_url`, `repository_owner`,
+  `repository_name`, `repository_ref`, `repository_commit` and `file_path` are written by the service on
+  top of any caller metadata, so a caller cannot spoof provenance.
+- **Optional, secret token.** `github_token` is a `SecretStr` (default `None`); public repositories need
+  none. It is sent only as an `Authorization` header and never logged. Rate-limit (`403`/`429` with
+  `x-ratelimit-remaining: 0`) surfaces as **503**; a missing repo/ref as **404**; other upstream failures
+  as **502**.
+- **No new dependency.** The implementation uses the standard library (`re`, `json`, `urllib.parse`,
+  `dataclasses`) plus the existing `httpx` client and the existing `url_fetch`/`decode_body` helpers.
+
+**Rationale.** Reusing the Task 012 guard is the only way to keep one SSRF implementation (and its
+rebinding fix) rather than two that can drift; restricting to GitHub's own API/raw hosts removes the
+"user points us at an arbitrary host" class entirely, which is why a host allowlist — not just the
+address guard — is the primary control. Resolving to an immutable commit SHA makes every raw URL
+reproducible and immune to a branch moving between listing and fetching. An explicit tree listing (rather
+than a crawl or archive download) is the smallest, most auditable way to enumerate a repository, and the
+file-count/size caps make the endpoint's cost bounded and predictable on this hardware. Per-file document
+ids with replace-on-reingest give idempotent re-ingestion and clean per-file deletion without inventing a
+new identity scheme. A typed, status-carrying `GitHubError` keeps the HTTP concern in the HTTP layer,
+consistent with `UploadError`/`FetchError`.
+
+**Residual limitations (recorded, not solved).** The endpoint ingests a repository **synchronously in one
+request** (no batching/background job) and up to `GITHUB_MAX_FILES` files, so a repository with more files
+than the cap is dropped at the cap (`limit_reached`/`files_excluded`) rather than streamed; a tree GitHub
+itself cannot list completely is refused (502). The
+unauthenticated API is rate-limited to ~60 requests/hour, so larger repositories may need `GITHUB_TOKEN`.
+Only text/code files by extension are ingested (no language-aware parsing), and only the **first**
+validated address is used for pinning.

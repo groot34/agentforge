@@ -20,8 +20,11 @@ document ingestion: split → embed → store, with document-level delete, expos
 exposed at `POST /chat/ask`, with citations), **Task 011** (file-upload ingestion source: a validated
 `POST /documents/upload` that decodes a text-like file and feeds the existing ingestion service) and
 **Task 012** (URL ingestion source: `POST /documents/url`, which fetches a single URL behind an SSRF
-guard — connection pinned to the validated IP — and feeds the same ingestion service). A GitHub repository
-fetcher and background jobs have not started.
+guard — connection pinned to the validated IP — and feeds the same ingestion service), **Task 013**
+(GitHub repository ingestion source: `POST /documents/github`, which resolves a public repository ref to an
+immutable commit, lists its tree over the GitHub REST API, selects text/code files and feeds each one
+through the same ingestion service — **approved GitHub hosts only**, reusing the Task 012 SSRF guard).
+Background jobs (and multi-page crawling) have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation) in free,
@@ -54,9 +57,10 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **186 passed, 0 skipped** (Task 012, live stack up — the live Ollama tests, the live
-  Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip and the live upload
-  round-trip all ran). When Ollama/Docker are down the live tests **skip** for that honest reason.
+- Backend tests: **282 passed, 0 skipped** (Task 013 + its reliability/security and versioning reviews,
+  live stack up — the live Ollama tests, the live Qdrant round-trip, the live document-ingestion round-trip,
+  the live RAG round-trip, the live upload round-trip and the live GitHub round-trip all ran). When
+  Ollama/Docker are down the live tests **skip** for that honest reason.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
   `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
   lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
@@ -95,13 +99,35 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   `FETCH_ALLOWED_SCHEMES` (`http,https`) and `FETCH_ALLOWED_MIME` (text types). **No new dependency**
   (standard library + existing `httpx`). See `docs/TASK_012_REPORT.md` §3a for the pinning fix and its
   verification.
+- **A GitHub-repository source exists** and is **verified live** (Task 013): `app/services/github_fetch.py`
+  (`parse_repository`: only `https://github.com/<owner>/<repo>` URLs / `/tree/<ref>[/subpath]` / `owner/repo`
+  — no other host, no credentials, no traversal; `resolve_ref`; ref→**immutable commit SHA**;
+  `list_repository_files`: one recursive-tree listing + `should_ingest` file selection; `fetch_file_text`:
+  bounded raw-body read; `GitHubError` carries 400/404/502/503) and the `POST /documents/github` route on
+  `app/routers/documents.py`, which delegates each selected file to the same `IngestionService`. It contacts
+  **only** the configured GitHub hosts (`GITHUB_API_BASE` / `GITHUB_RAW_BASE`), validating and **IP-pinning
+  every hop through the Task 012 `url_fetch` guard** (via the promoted `pinned_target`/`read_limited`
+  helpers). Selection = extension allowlist (`GITHUB_ALLOWED_EXTENSIONS`) + excluded-dir denylist
+  (`GITHUB_EXCLUDED_DIRS`) + a lockfile denylist, regular-file blobs only (symlinks/submodules skipped);
+  caps = `GITHUB_MAX_FILES` (200) / `GITHUB_MAX_FILE_BYTES` (256 000) / `GITHUB_MAX_TOTAL_BYTES`
+  (5 000 000) / `GITHUB_API_MAX_BYTES` (5 000 000). Each file is its own document with a
+  **repository-scoped, commit-free** id (`github:<owner>/<repo>:<path>` — latest-state identity; the commit
+  SHA lives in metadata, not the id), so two repositories never collide and a newer commit **replaces**
+  (not duplicates) the earlier content; the replacement is **failure-safe** (old chunks are removed only
+  after the new content is written), and after a **complete** listing files the commit removed/renamed away
+  are **pruned** so they do not linger as stale results (a capped `limit_reached` listing is never pruned).
+  Each chunk carries authoritative provenance metadata (`source_type`, `repository_url`, `repository_owner`,
+  `repository_name`, `repository_ref`, `repository_commit`, `file_path`). A GitHub-**truncated** recursive
+  tree is refused (502, incomplete knowledge is never ingested). Rate limit → 503, invalid reference → 400,
+  not found → 404, upstream → 502, oversize file → 413 (that file is skipped). `GITHUB_TOKEN` is optional
+  (public repos need none) and held as a `SecretStr`. **No new dependency.**
 - **The foundation, handover, vector-store, ingestion and RAG commits are on `main`.** Commits
-  `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`, `e8da3b0` and
-  `c9fe25d` are on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with
-  `origin/main` (remote HEAD `c9fe25d`).
-- **Tasks 009, 010 and 011 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`,
-  `e8da3b0`+`c9fe25d`). **Task 012 is complete and verified live but not committed** — the workspace holds
-  the Task 012 change set.
+  `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`, `e8da3b0`,
+  `c9fe25d`, `d35efa7` and `d95b0d0` are on `https://github.com/groot34/agentforge` (public); local `main`
+  is **in sync** with `origin/main` (remote HEAD `d95b0d0`).
+- **Tasks 009, 010, 011 and 012 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`,
+  `e8da3b0`+`c9fe25d`, `d35efa7`+`d95b0d0`). **Task 013 is complete and verified live but not committed** —
+  the workspace holds the Task 013 change set.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -127,9 +153,11 @@ Endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama o
 vector API (`POST /vector/points`, `POST /vector/search`, `GET /vector/points/{id}`,
 `DELETE /vector/points/{id}`), the Task 009 document API (`POST /documents/ingest`,
 `DELETE /documents/{document_id}`), the Task 011 upload endpoint (`POST /documents/upload`, multipart),
-the Task 012 URL endpoint (`POST /documents/url`, JSON) and the Task 010 RAG endpoint (`POST /chat/ask`).
-Vector, document, upload, URL and chat endpoints require Qdrant running; ingestion, upload, URL and chat
-also need Ollama (chat needs the chat model too); the URL endpoint additionally needs outbound network.
+the Task 012 URL endpoint (`POST /documents/url`, JSON), the Task 013 GitHub endpoint
+(`POST /documents/github`, JSON) and the Task 010 RAG endpoint (`POST /chat/ask`).
+Vector, document, upload, URL, GitHub and chat endpoints require Qdrant running; ingestion, upload, URL,
+GitHub and chat also need Ollama (chat needs the chat model too); the URL and GitHub endpoints additionally
+need outbound network (GitHub needs it for `api.github.com` / `raw.githubusercontent.com`).
 
 **Frontend:**
 ```powershell
@@ -145,7 +173,7 @@ npm run dev            # http://localhost:3000
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 186 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 282 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -155,11 +183,13 @@ npx tsc --noEmit
 ```
 The **unit** tests (`test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
 `test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_url_fetch.py`,
-`test_documents_api.py`, `test_documents_url_api.py`, `test_retrieval.py`, `test_rag.py`,
-`test_chat_api.py`) use `httpx.MockTransport` (the URL tests also mock DNS) and always run. The
+`test_github_fetch.py`, `test_documents_api.py`, `test_documents_url_api.py`, `test_documents_github_api.py`,
+`test_retrieval.py`, `test_rag.py`, `test_chat_api.py`) use `httpx.MockTransport` (the URL and GitHub tests
+also mock DNS) and always run. The
 live integration tests (`test_ollama.py`, `test_qdrant_live.py`, `test_ingestion_live.py`,
-`test_upload_live.py`, `test_rag_live.py`) run when Ollama (and, for the Qdrant/ingestion/upload/RAG ones,
-Qdrant) is up and the approved models are installed; they skip only for that reason.
+`test_upload_live.py`, `test_rag_live.py`, `test_github_live.py`) run when Ollama (and, for the
+Qdrant/ingestion/upload/RAG/GitHub ones, Qdrant) is up and the approved models are installed; they skip
+only for that reason.
 **Report exactly what ran — never claim untested functionality works.**
 
 ## 7. What must not be changed
@@ -175,15 +205,20 @@ Qdrant) is up and the approved models are installed; they skip only for that rea
 
 ## 8. The currently approved task
 
-Task 012 (URL ingestion source with an SSRF guard, incl. the DNS-rebinding connection-pinning fix) is
-**complete and verified live (186 passed, 0 skipped)** but **not committed** — the workspace holds the
-Task 012 change set. Task 011 (file-upload
+Task 013 (GitHub repository ingestion source: `POST /documents/github` + `app/services/github_fetch.py`,
+plus the reliability/security review that fixed failure-safe replacement, repository-scoped ids,
+truncated-tree handling and unsafe-name parsing, and the versioning review that switched to **commit-free
+latest-state ids** and added stale removed/renamed-file pruning) is
+**complete and verified live (282 passed, 0 skipped)** but **not committed** — the workspace holds the
+Task 013 change set. Task 012 (URL ingestion source with an SSRF guard, incl. the DNS-rebinding
+connection-pinning fix) is complete, verified live and **published** (`d35efa7` + `d95b0d0`). Task 011
+(file-upload
 ingestion source, incl. the upload size-limit hardening) is complete, verified live and **published**
 (`e8da3b0` + `c9fe25d`). Task 010 (Retrieval-Augmented Generation) is complete, verified live and
 **pushed** (`03ad032` + `7f44cab`); Task 009 (text chunking & document ingestion) is complete, verified
-live and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 013 — GitHub repository
-ingestion source), which is **proposed and awaiting owner approval**. Do not begin it, commit, or push
-until it is approved.
+live and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 014 — wire the Qdrant
+readiness probe into `/health/ready`), which is **proposed and awaiting owner approval**. Do not begin it,
+commit, or push until it is approved.
 
 ## 9. How to update documentation after you finish
 

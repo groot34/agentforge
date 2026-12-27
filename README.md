@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -44,7 +44,7 @@ AgentForge/
 │       │   ├── clients.py     # Shared httpx + Qdrant client lifecycle + deps
 │       │   ├── routers/health.py   # /health, /health/ready
 │       │   ├── routers/vector.py   # /vector/* (upsert, search, retrieve, delete)
-│       │   ├── routers/documents.py # /documents/* (ingest, upload, url, delete document)
+│       │   ├── routers/documents.py # /documents/* (ingest, upload, url, github, delete document)
 │       │   ├── routers/chat.py      # /chat/ask (RAG question answering)
 │       │   ├── services/ollama.py       # Direct Ollama HTTP integration
 │       │   ├── services/qdrant.py       # Thin Qdrant REST client
@@ -53,6 +53,7 @@ AgentForge/
 │       │   ├── services/ingestion.py    # Split → embed → store, with rollback
 │       │   ├── services/uploads.py      # Upload policy + UTF-8 text extraction
 │       │   ├── services/url_fetch.py    # SSRF guard + URL fetch/extraction (HTML → text)
+│       │   ├── services/github_fetch.py # GitHub repo parse/select/guarded fetch (reuses url_fetch)
 │       │   ├── services/retrieval.py    # Embed question → retrieve chunks (no generation)
 │       │   └── services/rag.py          # Retrieve → controlled prompt → grounded answer + citations
 │       └── tests/
@@ -116,6 +117,7 @@ Document endpoints (Task 009; require Qdrant + Ollama running):
 - `POST /documents/ingest` — chunk, embed and store a document (`text`, optional `document_id`, optional `metadata`); returns `{"document_id", "chunks", "point_ids"}`.
 - `POST /documents/upload` — **file upload** (Task 011; `multipart/form-data`): one `file`, optional `document_id`, optional `metadata` (a JSON object string). The upload is validated (size + MIME allowlist) and decoded as UTF-8 before ingestion; oversize → **413**, disallowed/missing content type → **415**, empty/undecodable → **422**, invalid `metadata` JSON → **422**. A rejected upload writes nothing to Qdrant. Returns the same `{"document_id", "chunks", "point_ids"}` shape.
 - `POST /documents/url` — **URL ingestion** (Task 012; JSON): `url` (required), optional `document_id`, optional `metadata`. The URL is fetched behind an **SSRF guard** (only `http`/`https`; no embedded credentials; DNS is resolved and **every** address must be public — loopback/private/link-local/multicast/reserved and `localhost`/`metadata.*` are rejected; auto-redirects are disabled and each redirect hop is re-validated). Only text-like responses are accepted and the body is streamed with a hard size cap. The extracted text (HTML is stripped to readable text) is ingested via the same pipeline; a rejected fetch writes nothing to Qdrant. Returns the same `{"document_id", "chunks", "point_ids"}` shape. Failures: invalid/scheme/credentials/blocked-host/non-public IP → **400**, oversize → **413**, unsupported content type → **415**, empty/undecodable → **422**, upstream error/timeout → **502**.
+- `POST /documents/github` — **GitHub repository ingestion** (Task 013; JSON): `repository_url` (required — a public `https://github.com/<owner>/<repo>` URL, optionally `/tree/<ref>[/subpath]`, or the `<owner>/<repo>` shorthand), optional `document_id` (a per-file id **prefix**), optional `ref` (branch/tag/SHA, overriding any ref in the URL) and optional `metadata`. The repository reference is parsed strictly (https + `github.com` only, no credentials, no traversal) and the ref is resolved to an **immutable commit SHA**. Only the configured GitHub REST/raw hosts are contacted, every hop is validated and IP-pinned through the **Task 012 SSRF guard** (redirects re-validated), and the file tree plus each file body are read with a streaming size cap. Files are selected by a text/code **extension allowlist** (`GITHUB_ALLOWED_EXTENSIONS`) with an excluded-directory denylist (`GITHUB_EXCLUDED_DIRS`) and a lockfile denylist, and bounded by `GITHUB_MAX_FILES` / `GITHUB_MAX_FILE_BYTES` / `GITHUB_MAX_TOTAL_BYTES`. Each file becomes its own document with a **repository-scoped, commit-free** id (`<prefix>:<owner>/<repo>:<path>`, `<prefix>` = `document_id` else `github`) — **latest-state identity** — so files never mix and two repositories cannot collide, carrying authoritative provenance metadata (`source_type`, `repository_url`, `repository_owner`, `repository_name`, `repository_ref`, `repository_commit`, `file_path`). The commit SHA is stored in metadata, **not** in the id, so a newer commit's version of a file replaces the earlier content instead of accumulating a second, stale copy; re-ingesting the same repo/ref therefore replaces a file's chunks rather than duplicating them, and the replacement is **failure-safe** (old chunks are removed only after the new content is written, so a failed update never destroys a valid document). After a **complete** listing, files the commit removed or renamed away are **pruned** so their earlier chunks do not linger as stale search results (a capped `limit_reached` listing is never used for pruning, and a truncated tree is refused with 502). Returns **201** with a summary (`files_selected`, `files_processed`, `files_skipped`, `files_failed`, `files_excluded`, `total_chunks`, `limit_reached`) plus per-file `documents` / `skipped` / `failed` lists, so partial failures are explicit. Invalid reference/ref → **400**, repo/ref not found → **404**, rate limit → **503**, a truncated (too-large-to-list) tree or other upstream failure → **502**, oversize file → **413** (that file is skipped, not fatal).
 - `DELETE /documents/{document_id}` — delete every chunk of a document; returns `{"document_id", "deleted"}`.
 
 Chunking is configured with `CHUNK_SIZE` / `CHUNK_OVERLAP` (defaults 800/100 characters); chunks are
@@ -151,6 +153,9 @@ All variables are documented in `.env.example` (root) and `services/api/.env.exa
 - `CHUNK_SIZE`, `CHUNK_OVERLAP` — document chunking (overlap must be smaller than size)
 - `UPLOAD_MAX_BYTES`, `UPLOAD_ALLOWED_MIME` — uploaded-file size limit and text-like MIME allowlist
 - `FETCH_MAX_BYTES`, `FETCH_TIMEOUT_SECONDS`, `FETCH_MAX_REDIRECTS`, `FETCH_ALLOWED_SCHEMES`, `FETCH_ALLOWED_MIME` — URL fetch size cap (streamed), timeouts, redirect limit and scheme/content-type allowlists
+- `GITHUB_TOKEN` (optional; public repos need none), `GITHUB_API_BASE`, `GITHUB_RAW_BASE`, `GITHUB_TIMEOUT_SECONDS`, `GITHUB_API_MAX_BYTES` — GitHub REST/raw endpoints, timeout and API-response cap (the token is a secret; never committed or logged)
+- `GITHUB_MAX_FILES`, `GITHUB_MAX_FILE_BYTES`, `GITHUB_MAX_TOTAL_BYTES` — repository ingestion caps (file count, per-file size, total size)
+- `GITHUB_ALLOWED_EXTENSIONS`, `GITHUB_EXCLUDED_DIRS` — allowed file extensions and excluded directory names
 - `RAG_TOP_K`, `RAG_TEMPERATURE` — chunks retrieved per question (1–20) and answer temperature
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
 - `NEXT_PUBLIC_API_URL` — frontend → backend URL
@@ -179,18 +184,22 @@ The suite runs in two groups. **Always run (no services needed):** health-endpoi
 vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`), the chunker tests
 (`test_chunking.py`), the ingestion-service tests (`test_ingestion.py`), the document-API tests
 (`test_documents_api.py`), the upload-policy unit tests (`test_uploads.py`), the URL-fetch/SSRF unit tests
-(`test_url_fetch.py`), the URL-API tests (`test_documents_url_api.py`), the retrieval-service tests
-(`test_retrieval.py`), the RAG-service tests (`test_rag.py`) and the chat-API tests (`test_chat_api.py`)
-— all backed by `httpx.MockTransport` (the URL tests also mock DNS; no live website is contacted).
+(`test_url_fetch.py`), the URL-API tests (`test_documents_url_api.py`), the GitHub fetch/selection unit
+tests (`test_github_fetch.py`), the GitHub-API tests (`test_documents_github_api.py`), the
+retrieval-service tests (`test_retrieval.py`), the RAG-service tests (`test_rag.py`) and the chat-API tests
+(`test_chat_api.py`) — all backed by `httpx.MockTransport` (the URL and GitHub tests also mock DNS; no live
+website or GitHub API is contacted).
 **Conditional:** the live Ollama integration tests (`test_ollama.py`) run when Ollama is reachable and
 the models are pulled; the live vector round-trip (`test_qdrant_live.py`), the live document-ingestion
-round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_live.py`) and the live RAG
-round-trip (`test_rag_live.py`) additionally need Qdrant reachable. Otherwise they **skip** for that
-honest reason.
+round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_live.py`), the live RAG
+round-trip (`test_rag_live.py`) and the live GitHub round-trip (`test_github_live.py`) additionally need
+Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 012, Qdrant + Ollama up): **186 passed, 0 skipped** — the live Ollama
-tests, the live Qdrant round-trip, the live document-ingestion round-trip, the live upload round-trip and
-the live RAG round-trip all ran. Earlier live run (Task 011, same stack): **111 passed, 0 skipped**.
+Latest verified live run (Task 013 incl. its reliability/security and versioning reviews, Qdrant + Ollama
+up): **282 passed, 0 skipped** — the live Ollama tests, the live Qdrant round-trip, the live
+document-ingestion round-trip, the live upload round-trip, the live RAG round-trip and the live GitHub
+round-trip all ran. Earlier live run (Task 012, same stack):
+**186 passed, 0 skipped**. Earlier live run (Task 011, same stack): **111 passed, 0 skipped**.
 Earlier live run (Task 010, same stack): **86 passed, 0 skipped**.
 Earlier live run (Task 009, same stack): **67 passed, 0 skipped**. Earlier live run (Task 008A, same
 stack): **43 passed, 0 skipped**. Earlier, with services down (Task 008): **39 passed, 4 skipped** (the
@@ -204,6 +213,7 @@ live tests skipped for that honest reason).
 - **Vector/document/chat endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`. Ingestion (`/documents/ingest`) also needs Ollama for embeddings, and `/chat/ask` needs Ollama for both embeddings and the chat model.
 - **`POST /documents/upload` returns 413/415/422** — the file exceeded `UPLOAD_MAX_BYTES` (**413**), its content type is not in `UPLOAD_ALLOWED_MIME` (**415**), or it was empty, not valid UTF-8, or carried invalid `metadata` JSON (**422**). Only text-like types are accepted for now.
 - **`POST /documents/url` returns 400/413/415/422/502** — the URL is invalid, uses a disallowed scheme, carries embedded credentials, points at a blocked host (`localhost`, `metadata.*`), or resolves to a **non-public** address (**400**); the body exceeded `FETCH_MAX_BYTES` (**413**); the content type is not in `FETCH_ALLOWED_MIME` (**415**); the page was empty/undecodable (**422**); or the upstream fetch failed/timed out/redirected too many times (**502**). Only `http`/`https` and text-like content are supported; private/loopback/link-local targets are never contacted by design.
+- **`POST /documents/github` returns 400/404/413/502/503** — the `repository_url` is not a valid `github.com` repository URL / the `ref` is unsafe (**400**); the repository or ref does not exist (or is private) (**404**); a single file exceeded `GITHUB_MAX_FILE_BYTES` (**413** — that file is reported as skipped, the rest still process); GitHub was unreachable / returned an unexpected status / redirected too many times (**502**); or the unauthenticated API **rate limit** was hit (**503** — set `GITHUB_TOKEN` to raise it). Only `api.github.com` and `raw.githubusercontent.com` are ever contacted; no user-chosen host is fetched.
 - **Slow responses** — expected with large models on GTX 1650. Use the recommended 3B chat model; see `docs/TECH_STACK.md`.
 - **Out of memory** — 16 GB is tight with everything running. Stop unused containers (`docker compose stop`) when not needed.
 

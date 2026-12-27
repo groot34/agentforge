@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 012 — URL ingestion source with SSRF protection implemented + verified live; **not committed**).
+**Last updated:** 2026-12-27 (Task 013 — GitHub repository ingestion source implemented; reliability/security and versioning/identity reviews complete; **not committed**).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -26,8 +26,15 @@ documentation URL behind an **SSRF guard** (scheme allowlist, no embedded creden
 per-IP validation, disabled auto-redirects with per-hop revalidation, cloud-metadata/private/loopback/
 link-local/multicast rejection), **pins the connection to the validated IP** (closing the DNS-rebinding
 TOCTOU; the hostname is kept as `Host`/SNI) and extracts readable text (`app/services/url_fetch.py`) before
-feeding the same `IngestionService`. A **GitHub repository fetcher** and background jobs have **not** started
-yet.
+feeding the same `IngestionService`. **Task 013** added the third ingestion *source*: `POST /documents/github`
+accepts a public **GitHub repository** reference (URL or `owner/repo`, optional ref/subpath), resolves the
+ref to an **immutable commit SHA**, lists the recursive git tree over the GitHub REST API and selects
+text/code files with an extension allowlist plus excluded-directory and lockfile denylists
+(`app/services/github_fetch.py`), then fetches each raw file body — **approved GitHub hosts only**
+(`api.github.com` / `raw.githubusercontent.com`), every hop validated and **IP-pinned through the same
+Task 012 SSRF guard** and bounded by file-count / per-file / total-size caps — and feeds each file through
+the same `IngestionService` as its own document with authoritative provenance metadata. Background jobs
+(and multi-page crawling) have **not** started yet.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -63,6 +70,8 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Upload API (`POST /documents/upload`): multipart ingest with 413/415/422 rejection | Implemented, **Verified live** via real HTTP (Task 011) |
 | Backend | SSRF guard + URL fetch/extraction (`app/services/url_fetch.py`): scheme/credential/host checks, DNS resolve-all + per-IP validation, bounded redirects, streaming size cap, HTML→text (stdlib) | Implemented, Tested (unit, mocked net + DNS) |
 | Backend | URL API (`POST /documents/url`): fetch → extract → ingest with 400/413/415/422/502 rejection | Implemented, **Verified live** via real HTTP (Task 012) |
+| Backend | GitHub fetch/selection (`app/services/github_fetch.py`): strict repo-reference parsing, ref→SHA resolution, recursive tree listing + extension/dir/lockfile selection, guarded per-file fetch (approved GitHub hosts, IP-pinned via `url_fetch`) | Implemented, Tested (unit, mocked GitHub API + DNS) |
+| Backend | GitHub API (`POST /documents/github`): per-file ingest with authoritative provenance metadata + processed/skipped/failed summary | Implemented, **Verified live** via real HTTP (Task 013) |
 | Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
@@ -92,7 +101,7 @@ AgentForge/
 │       │   ├── clients.py        # shared httpx client + Qdrant client factories & dependencies
 │       │   ├── routers/health.py # /health, /health/ready
 │       │   ├── routers/vector.py # /vector/* (upsert, search, retrieve, delete)
-│       │   ├── routers/documents.py # /documents/* (ingest, upload, delete document)
+│       │   ├── routers/documents.py # /documents/* (ingest, upload, url, github, delete document)
 │       │   ├── routers/chat.py   # /chat/ask (RAG question answering)
 │       │   └── services/
 │       │       ├── ollama.py       # generate_response(), generate_embedding()
@@ -102,9 +111,10 @@ AgentForge/
 │       │       ├── ingestion.py    # IngestionService (chunk → embed → store + rollback)
 │       │       ├── uploads.py      # extract_text() (fail-closed upload policy + decode)
 │       │       ├── url_fetch.py    # SSRF guard + fetch_text() (resolve-validate, bounded redirects, HTML→text)
+│       │       ├── github_fetch.py # GitHub repo parse/select/guarded fetch (reuses url_fetch) + GitHubError
 │       │       ├── retrieval.py    # RetrievalService (embed question → filtered top-k chunks)
 │       │       └── rag.py          # RagService (retrieve → prompt → grounded answer + citations)
-│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, url_fetch, documents, retrieval, rag, chat (unit + live)
+│       ├── tests/                # health, ollama, qdrant, vector, chunking, ingestion, uploads, url_fetch, github_fetch, documents, retrieval, rag, chat (unit + live)
 │       ├── pyproject.toml
 │       └── .env.example
 ├── infra/
@@ -141,6 +151,10 @@ Task 011 added **one** dependency, **`python-multipart`** (FastAPI/Starlette can
 Task 012 added **no dependency**: the SSRF guard uses the standard library (`ipaddress`, `socket`,
 `asyncio`, `urllib.parse`) and HTML→text uses the standard library `html.parser.HTMLParser`
 (`app/services/url_fetch.py`); the fetch reuses the existing shared `httpx` client.
+Task 013 added **no dependency**: the GitHub fetcher (`app/services/github_fetch.py`) uses the standard
+library (`re`, `json`, `dataclasses`, `urllib.parse`) and reuses the existing `url_fetch` guard
+(`validate_url` / `pinned_target` / `read_limited`) + `decode_body` and the shared `httpx` client; the
+optional `GITHUB_TOKEN` (public repositories need none) is a `pydantic` `SecretStr`, never logged.
 
 ## 5. Model installation status
 
@@ -169,6 +183,63 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live run — Task 013 (implementation + §10 review), 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+273 passed in 85.60s
+```
+
+- **273 passed, 0 skipped.** All live tests ran: the 3 live Ollama tests (`test_ollama.py`), the live
+  Qdrant round-trip (`test_qdrant_live.py`), the live document-ingestion round-trip
+  (`test_ingestion_live.py`), the live RAG round-trip (`test_rag_live.py`), the live upload round-trip
+  (`test_upload_live.py`) and the new live GitHub round-trip
+  (`test_github_live.py::test_github_ingestion_roundtrip`).
+- The 87 Task 013 tests (focused run `.\.venv\Scripts\python.exe -m pytest tests/test_github_fetch.py
+  tests/test_documents_github_api.py tests/test_ingestion.py -q` → **93 passed in 2.13s**):
+  `test_github_fetch.py` **56** (unit — reference parsing incl. the invalid-reference table, `resolve_ref`,
+  `should_ingest` allow/deny with reasons, tree selection incl. subpath/file-count cap and truncated-tree
+  refusal, and the guarded fetch with a **mocked GitHub API** (`httpx.MockTransport` dispatching on the
+  preserved `Host` header) and **mocked DNS**), `test_documents_github_api.py` **25** (API — the
+  `POST /documents/github` route via `ASGITransport` + a stub service, incl. rejections that assert **no
+  ingestion** occurred and replacement-integrity cases) and `test_github_live.py` **1** (live), plus **5**
+  `replace_document` failure-safety tests in `test_ingestion.py`. The count rose from **186** (Task 012) to
+  **273**.
+- `ruff check app tests` → **All checks passed!** Frontend `npm run lint` / `npx tsc --noEmit` unchanged
+  by this task (backend-only change).
+- A post-implementation reliability/security **review** (Task 013 review) fixed a failure-safety defect in
+  the replace path (a failed re-ingest could delete a valid document), a per-file document-id collision
+  across repositories, silent ingestion of a GitHub-truncated tree, and `"."`/`".."` owner/repo names; 12
+  regression tests were added. See `docs/TASK_013_REPORT.md` §10.
+- A follow-up **versioning/identity review** switched the per-file document id to **commit-free latest-state
+  identity** (`<prefix>:<owner>/<repo>:<path>`, commit SHA in metadata) so a newer commit replaces a file's
+  content instead of leaving the previous version searchable, and added `IngestionService.prune_stale_documents`
+  to delete files a commit removed/renamed away (only after a complete listing). 9 regression tests were
+  added. See `docs/TASK_013_REPORT.md` §11.
+
+### Live run — Task 013 versioning review, 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
+
+```
+282 passed in 75.07s
+```
+
+- **282 passed, 0 skipped** (+9 vs. the pre-review run; all the live Ollama/Qdrant/ingestion/RAG/upload/
+  GitHub round-trips ran). Focused run `.\.venv\Scripts\python.exe -m pytest tests/test_ingestion.py
+  tests/test_documents_github_api.py tests/test_github_fetch.py -q -rs` → **102 passed in 1.38s**.
+  `ruff check app tests` → **All checks passed!**
+
+Live verification (Task 013): the new `test_github_live.py` performs a real round-trip against the stable
+public demo repository `octocat/Spoon-Knife` over the real network: it lists + filters the repository,
+fetches one selected file's raw text, ingests it into a **dedicated** test collection
+(`agentforge_itest_github`) via the existing `IngestionService`, searches it back asserting the
+`document_id` + `file_path` provenance, deletes it and confirms 0 chunks remain, then drops the collection
+— the production `agentforge_chunks` collection is never touched. No manual `uvicorn` HTTP run was
+performed for Task 013; the endpoint's live behaviour is covered by this integration test (and by the
+offline API tests). No live public website/GitHub repository is contacted by any *unit* test.
 
 ### Live run — Task 012, 2026-12-27 (all services up)
 
@@ -338,10 +409,34 @@ Qdrant round-trip.
 
 ## 8. Known limitations (honest)
 
-- **No GitHub fetcher** — a GitHub repository fetcher and an ARQ/Redis job queue do not exist. Ingestion
-  *sources* that **do** exist: `POST /documents/url` (single documentation URL, Task 012),
+- **No background job queue** — an ARQ/Redis job queue does not exist; every ingestion *source* runs
+  synchronously in the request. Ingestion *sources* that **do** exist: `POST /documents/github` (public
+  GitHub repository, Task 013), `POST /documents/url` (single documentation URL, Task 012),
   `POST /documents/upload` (text-like file, Task 011) and `POST /documents/ingest` (raw text, Task 009);
   text can also be submitted directly to `/vector/points`.
+- **GitHub ingestion is synchronous, single-request and bounded** — `POST /documents/github` lists a
+  repository, fetches and ingests up to `GITHUB_MAX_FILES` (default 200) supported files in one request;
+  a repository with more files than the cap drops the extras at the cap, reported via
+  `limit_reached`/`files_excluded`, never silently. If GitHub itself reports the recursive tree as
+  **truncated** (too large to list completely) the request is **refused with 502** rather than ingesting
+  incomplete knowledge. There is no batching, progress reporting, retry or background job.
+- **GitHub ingestion is text/code by extension only** — selection is by file extension
+  (`GITHUB_ALLOWED_EXTENSIONS`) plus an excluded-directory denylist (`GITHUB_EXCLUDED_DIRS`) and a
+  lockfile denylist; there is no language-aware parsing, no PDF/DOCX/Office or image handling, and
+  binary/empty/oversize files are **skipped** (not fatal) with a reason. Only regular-file blobs
+  (`mode` `100644`/`100755`) are read — symlinks (`120000`) and submodules (`160000`) are never followed.
+- **GitHub ingestion is unauthenticated by default** — public repositories need no token, but the
+  unauthenticated REST API is rate-limited (~60 requests/hour), which surfaces as **503**; setting the
+  optional `GITHUB_TOKEN` raises the limit. Only the configured GitHub hosts (`GITHUB_API_BASE`,
+  `GITHUB_RAW_BASE`) are contacted — the user never chooses the fetched host.
+- **GitHub ingestion metrics are per-request** — `files_processed`/`files_skipped`/`files_failed` count
+  this request only; re-ingesting the same repo/ref **replaces** each file's chunks (deterministic,
+  repository-scoped, **commit-free** `github:<owner>/<repo>:<path>` ids — latest-state identity; the commit
+  SHA lives in metadata, not the id) rather than duplicating them, so a file is always deleted by its own
+  document id. Replacement is **failure-safe** (old chunks are removed only after the new content is
+  written), so a failed re-ingest never destroys the previously valid document. After a **complete** listing,
+  files the commit removed or renamed away are **pruned** (scoped to the repository and ingested subpath; a
+  capped `limit_reached` listing is never pruned) so they do not linger as stale results.
 - **URL ingestion is a single page, synchronously fetched** — `POST /documents/url` fetches exactly one
   URL per request (no crawl/sitemap/recursion) and embeds the extracted text chunk-by-chunk in the request
   (no batching/progress/retry). A rejected or oversized fetch writes nothing to Qdrant. Only text-like
@@ -389,9 +484,16 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 012** (URL ingestion source: `POST /documents/url` + SSRF guard + connection pinning +
-streaming size cap, code + tests + docs) is complete and verified live (186 passed, 0 skipped) — **not
-committed**.
+None blocking. **Task 013** (GitHub repository ingestion source: `POST /documents/github` +
+`app/services/github_fetch.py` with strict reference parsing, ref→SHA resolution, tree listing + file
+selection and guarded per-file fetch reusing the Task 012 SSRF guard; code + tests + docs, plus a
+reliability/security review that fixed failure-safe replacement, id scoping and truncated-tree handling,
+and a versioning/identity review that switched to commit-free latest-state document ids and added
+removed/renamed-file pruning)
+is complete and verified live (282 passed, 0 skipped) — **not committed**.
+**Task 012** (URL ingestion source: `POST /documents/url` + SSRF guard + connection pinning + streaming size
+cap) is complete, verified live (186 passed, 0 skipped) and **published** (`d35efa7` feature + `d95b0d0`
+docs).
 **Task 011** (file-upload ingestion source: `POST /documents/upload` + fail-closed upload policy + bounded
 size-limit hardening) is complete, verified live, and **published** (`e8da3b0` feature + `c9fe25d` docs).
 **Task 010** (retrieval + RAG + `/chat/ask`, incl. the Task 010B prompt hardening) is complete, verified
@@ -412,9 +514,12 @@ approved) still occupies disk but was not touched.
   mocked network/DNS) with the connection **pinned to the validated IP** (hostname kept as `Host`/SNI) via a
   dedicated non-keep-alive fetch client (`app/clients.py`), and the `POST /documents/url` API (verified live
   against a real public page).
+  **Task 013** adds the GitHub fetcher/selector (`app/services/github_fetch.py`, unit-tested with a mocked
+  GitHub API + mocked DNS, reusing the same `url_fetch` SSRF guard and approved-host allowlist) and the
+  `POST /documents/github` API (verified live against a real public repository by the live round-trip test).
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
-- **Not implemented:** the GitHub repository fetcher, background jobs (ARQ/Redis), PDF/DOCX ingestion,
+- **Not implemented:** background jobs (ARQ/Redis), multi-page crawling, PDF/DOCX ingestion,
   reranking / hybrid retrieval, streaming answers, Postgres/Redis clients, agents.
 
 ## 11. Git & remote status
@@ -431,14 +536,19 @@ approved) still occupies disk but was not touched.
 | RAG docs commit | `7f44cabe6cbeb5e4b00cf03ad96082f6134480cc` (`docs: record verified RAG implementation`) |
 | Upload commit | `e8da3b0` (`feat(api): add validated file upload ingestion`) |
 | Upload docs commit | `c9fe25d0cd0df95dac653eb2fc0220769387e7a4` (`docs: record Task 011 upload ingestion and security review`) |
+| URL commit | `d35efa7` (`feat(api): add SSRF-safe URL document ingestion`) |
+| URL docs commit | `d95b0d0ed813addd28316724c4ecd96c8d553e92` (`docs: record Task 012 URL ingestion and SSRF hardening`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `c9fe25d` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `d95b0d0` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
-**Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C), and the **Task 011** feature
-(`e8da3b0`) + docs (`c9fe25d`) commits are **pushed** to `origin/main` (remote HEAD `c9fe25d`; local `main`
-in sync). **Task 012** (URL ingestion source, incl. the SSRF guard and the rebinding-pinning fix) is
-implemented, verified live (186 passed, 0 skipped) and documented but **not committed** — the working tree
-holds the uncommitted Task 012 change set (modified `config.py`/`main.py`/`clients.py`/`routers/documents.py`
-+ both `.env.example` files, new `url_fetch.py` + the two new test files, plus these Task 012 documentation
-updates).
+**Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C), the **Task 011** feature
+(`e8da3b0`) + docs (`c9fe25d`) commits, and the **Task 012** feature (`d35efa7`) + docs (`d95b0d0`) commits
+are **pushed** to `origin/main` (remote HEAD `d95b0d0`; local `main` in sync). **Task 013** (GitHub
+repository ingestion source: `POST /documents/github` + `app/services/github_fetch.py`, plus the
+reliability/security and versioning-review fixes) is implemented, verified live (282 passed, 0 skipped) and
+documented but **not committed** — the working tree holds the uncommitted Task 013 change set (modified
+`config.py`/`main.py`/`routers/documents.py`/`services/ingestion.py`/`services/qdrant.py`/
+`services/vector_store.py`/`services/url_fetch.py` + both `.env.example` files, new `github_fetch.py` + the
+three new test files, plus these Task 013 documentation updates). Nothing was committed or pushed by this
+task.

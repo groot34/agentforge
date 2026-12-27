@@ -627,4 +627,115 @@ address was validated public — but a multi-A host is not load-balanced across 
 
 ---
 
+## Task 013 — GitHub repository ingestion source
+
+**Date:** 2026-12-27
+**Work completed:**
+- Added `app/services/github_fetch.py`: the third ingestion *source* helper. Strict reference parsing
+  (`parse_repository`: only `https://github.com/<owner>/<repo>` URLs with optional `/tree/<ref>[/subpath]`
+  or the `owner/repo` shorthand; no other host, no credentials, no traversal), `resolve_ref` (an explicit
+  branch/tag/SHA field), ref→**immutable commit SHA** resolution, one recursive-tree listing
+  (`/repos/{o}/{r}/git/trees/{sha}?recursive=1`), and file selection (`should_ingest` /
+  `_select_files`): a text/code **extension allowlist**, an excluded-directory denylist and a lockfile
+  denylist, considering only regular-file blobs (`100644`/`100755` — symlinks `120000` and submodules
+  `160000` are skipped). Every HTTP request goes through the **Task 012 SSRF guard**
+  (`url_fetch.validate_url` + `pinned_target` + `read_limited`) with an **approved-host allowlist**
+  (`api.github.com` / `raw.githubusercontent.com`); redirects are followed manually and re-validated hop by
+  hop; the tree/JSON/raw bodies are read with a streaming size cap. A typed `GitHubError` carries the HTTP
+  status (400 invalid reference/ref, 404 repo/ref not found, 502 upstream, 503 rate limit). No new
+  dependency (standard library + existing `httpx`/`url_fetch`). Two Task 012 helpers were promoted from
+  private to public names (`_pinned_target` → `pinned_target`, `_read_limited` → `read_limited`) so the
+  guard can be reused — a rename, not a behaviour change.
+- Extended `Settings` (`app/config.py`): `github_token` (`SecretStr | None`, default `None` — public repos
+  need none), `github_api_base` (`https://api.github.com`), `github_raw_base`
+  (`https://raw.githubusercontent.com`), `github_timeout_seconds` (15), `github_api_max_bytes` (5 000 000),
+  `github_max_files` (200), `github_max_file_bytes` (256 000), `github_max_total_bytes` (5 000 000),
+  `github_allowed_extensions` and `github_excluded_dirs`, plus `github_allowed_extension_set` /
+  `github_excluded_dir_set` properties and a `model_validator` rejecting an empty extension allowlist.
+  Added all to `.env.example` and `services/api/.env.example`.
+- Added `POST /documents/github` to `app/routers/documents.py` (`GitHubIngestRequest`: `repository_url`
+  non-empty, optional `document_id` (per-file id **prefix**), optional `ref`, optional `metadata`;
+  `GitHubFileResult`; `GitHubIngestResponse` with `files_selected`/`files_processed`/`files_skipped`/
+  `files_failed`/`files_excluded`/`total_chunks`/`limit_reached` and per-file
+  `documents`/`skipped`/`failed` lists). It resolves the ref, lists the repository, then for each selected
+  file fetches the raw text, enforces the total-size cap, and **failure-safe replaces** the per-file
+  document (`replace_document`: snapshot the old chunk ids, write the new content, delete only the
+  superseded ids) before delegating to the existing `IngestionService`. Each file is its own document with
+  a **repository-scoped** id (`<prefix>:<owner>/<repo>:<path>`, prefix = caller `document_id`, else
+  `github`) and **authoritative** provenance metadata (`source_type`,
+  `repository_url`, `repository_owner`, `repository_name`, `repository_ref`, `repository_commit`,
+  `file_path`). Per-file `FetchError` (oversize/binary/empty) → **skipped**, `GitHubError` → **failed**,
+  `OllamaError`/`QdrantError` → **failed** — partial failures are explicit, never reported as success.
+  Returns **201**.
+- Registered a single `GitHubError` handler in `app/main.py` returning `{"detail": ...}` with the carried
+  status code, keeping the HTTP concern in the HTTP layer.
+- Tests: `test_github_fetch.py` (56 unit — reference parsing incl. the invalid table, `resolve_ref`,
+  `should_ingest` allow/deny, tree selection incl. subpath/file-count cap and truncated-tree refusal, and
+  the guarded fetch with a **mocked GitHub API** `httpx.MockTransport` dispatching on the preserved `Host`
+  header + **mocked DNS**), `test_documents_github_api.py` (25 API — the route via `ASGITransport` + a stub
+  service, incl. rejections asserting **no ingestion** and replacement-integrity cases), `test_ingestion.py`
+  (5 replacement-integrity tests — existing content survives a failed replacement, only superseded chunks
+  removed, no delete with nothing to replace, scroll pagination), and the live `test_github_live.py` (1 — a
+  real round-trip against `octocat/Spoon-Knife` in a dedicated test collection, dropping it afterwards).
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, this entry and
+  the continuity files; created `docs/TASK_013_REPORT.md`.
+
+**Files created:** `services/api/app/services/github_fetch.py`,
+`services/api/tests/test_github_fetch.py`, `services/api/tests/test_documents_github_api.py`,
+`services/api/tests/test_github_live.py`, `docs/TASK_013_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/routers/documents.py`, `services/api/app/services/github_fetch.py` (unsafe-name rejection,
+truncated-tree refusal), `services/api/app/services/ingestion.py` (`replace_document`),
+`services/api/app/services/qdrant.py` (`scroll_ids`), `services/api/app/services/vector_store.py`
+(`list_ids_by_metadata`), `services/api/app/services/url_fetch.py` (two helpers renamed
+public), `.env.example`, `services/api/.env.example`, `README.md`, `docs/ARCHITECTURE.md`,
+`docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`,
+`docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest tests/test_github_fetch.py tests/test_documents_github_api.py
+tests/test_ingestion.py -q -rs`; `pytest -q -rs`; `ruff check app tests`.
+**Tests and results:** focused run → **93 passed in 2.13s**. Full suite `pytest -q -rs` →
+**273 passed in 85.60s** (0 skipped — the live Ollama, Qdrant, ingestion, upload, RAG and GitHub
+round-trips all ran). `ruff check app tests` → **All checks passed!** The live `test_github_live.py` ran
+for real against `octocat/Spoon-Knife` (network + Qdrant + Ollama + embed model all present): it listed and
+filtered the repo, fetched a selected file, ingested it into the dedicated `agentforge_itest_github`
+collection, searched it back (asserting `document_id`/`file_path` provenance), deleted it (0 chunks left)
+and dropped the collection; the production collection was untouched.
+**Reliability/security review (post-implementation, same task):** fixed four defects — (1) the
+replace path deleted the old id *before* re-ingesting, so a failed embed/store could destroy a valid
+document; now `IngestionService.replace_document` writes the new content first and deletes only superseded
+ids; (2) per-file ids `<prefix>:<path>` collided across repositories, now repository-scoped
+(`<prefix>:<owner>/<repo>:<path>`); (3) a GitHub-truncated tree was silently ingested, now refused
+with 502; (4) `"."`/`".."` owner/repo names were accepted, now rejected with 400. 12 regression tests added
+(4 `replace_document` unit, 3 API, 4 malicious-path parametrisations, 1 truncated-tree unit).
+**Versioning review (post-implementation, same task):** investigated whether a per-file id that embedded
+the commit SHA (`<prefix>:<owner>/<repo>@<commit>:<path>`) let a newer commit's ingestion leave the
+previous version's chunks in Qdrant as stale/duplicate search results. It did: the added `@<commit>`
+fragment meant a modified file produced a **new** id, so the old version's chunks stayed searchable
+forever, and removed/renamed files were never cleaned up. Chose the **latest-state identity** model
+(AgentForge is a knowledge base over a repository's *current* content; the id must stay stable and readable
+for `DELETE /documents/{id}`; the "immutable snapshot" alternative would need a retention policy, versioned
+collections and version-aware retrieval that the product does not have). Corrections: (a) `_file_document_id`
+now emits the **commit-free** `<prefix>:<owner>/<repo>:<path>` (the commit SHA stays in metadata as
+`repository_commit`), so a newer commit's version of a file targets the same id and failure-safely
+**replaces** it; (b) added `IngestionService.prune_stale_documents` (over new `QdrantClient.scroll` /
+`VectorStore.list_by_metadata`) so files a commit **removed or renamed** away are deleted — run **only for a
+complete listing** (never when `limit_reached`; a truncated tree already 502s), scoped to the exact
+repository (`repository_url`) and the ingested subpath (`scope_prefix`), and never touching paths still
+present (a file that failed to re-ingest keeps its version); pruning is best-effort (a `QdrantError` is
+logged, never failing a successful request); (c) the route docstring/request `document_id` description were
+updated to the commit-free prefix. 9 regression tests added: `test_ingestion.py` (5 `prune_stale_documents`
+— removed/renamed pruned, no-op when all present, `scope_prefix` respected, malformed points skipped,
+scroll pagination followed) and `test_documents_github_api.py` (1 stable-id-across-commits, 3 pruning-gating
+API cases: prune called with repo-scoped filters after a complete listing, `scope_prefix` = the subpath,
+**no** prune when the file count is capped).
+**Problems:** none blocking. No new dependency was needed (standard library + the existing `url_fetch`
+guard and `httpx` client). The unauthenticated GitHub REST API is rate-limited (~60 req/h) — surfaced as
+**503** with a clear message and the optional `GITHUB_TOKEN` as the remedy. No manual `uvicorn` HTTP run
+was performed for this task; the endpoint's live behaviour is covered by the live round-trip test.
+**Git commit:** none — the workspace holds the uncommitted Task 013 change set (owner review pending; do
+not commit or push). Task 012 was **published** before this task (`d35efa7` feature + `d95b0d0` docs), so
+the working tree now holds **only** the Task 013 change set plus these documentation updates.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

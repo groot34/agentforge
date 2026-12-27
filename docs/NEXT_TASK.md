@@ -1,72 +1,76 @@
-# Next Task — Task 013: GitHub repository ingestion source
+# Next Task — Task 014: Wire the Qdrant readiness probe into `/health/ready`
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Task 012 (URL ingestion source with an SSRF guard, incl. the DNS-rebinding connection-pinning fix) is
-complete, **verified live** (186 passed, 0 skipped) and **not committed** (the workspace holds the Task 012
-change set). Task 011 (file upload) is complete,
-verified live and **published** (`e8da3b0` + `c9fe25d`). Task 010 (retrieval + RAG + `POST /chat/ask`) is
-complete, verified live and **pushed** (`03ad032` + `7f44cab`).
+Task 013 (GitHub repository ingestion source: `POST /documents/github` + `app/services/github_fetch.py`,
+incl. the reliability/security and versioning reviews) is
+complete, **verified live** (282 passed, 0 skipped) and **not committed** (the workspace holds the Task 013
+change set). Task 012 (URL ingestion + SSRF guard + connection pinning) is complete, verified live and
+**published** (`d35efa7` + `d95b0d0`). Task 011 (file upload) is complete, verified live and **published**
+(`e8da3b0` + `c9fe25d`). Task 010 (retrieval + RAG + `POST /chat/ask`) is complete, verified live and
+**pushed** (`03ad032` + `7f44cab`).
 
 ---
 
 ## 1. Objective
 
-Add the third real ingestion *source*: ingest a **GitHub repository** (or a subpath of one) — fetch its
-source files, filter to a sensible text/code subset, and feed each through the existing `IngestionService`
-(chunk → embed → store) with per-file provenance metadata (repo, path, ref/commit) so citations can point
-back to the source. This is the last of the three Phase 2 sources named in `docs/ROADMAP.md`
-(GitHub / documentation URL / file upload); the URL and file sources already exist (Tasks 012, 011).
+Make `GET /health/ready` report the **whole** dependency set, not just Ollama. Today readiness checks
+Ollama alone even though the vector and document endpoints also depend on Qdrant; a Qdrant outage is only
+discovered when a vector request fails with 503. Add a Qdrant readiness check so `/health/ready` returns
+503 when Qdrant is unreachable, using the existing `QdrantClient.is_ready` probe that already exists but is
+not wired in.
+
+This is deliberately a **small, high-value** task: it closes an observability gap flagged since Task 008
+(`docs/PROJECT_STATE.md` §8: "`/health/ready` checks Ollama only; the Qdrant readiness probe
+(`QdrantClient.is_ready`) exists but is not yet wired into `/health/ready`"), adds no dependency like the
+existing health checks, and touches only the health path plus its tests.
 
 ## 2. Background
 
-- Ingestion is proven end to end for raw text (Task 009), uploads (Task 011) and URLs (Task 012), all
-  funnelling through `IngestionService.ingest()` so a future ARQ/Redis job queue can wrap every source
-  uniformly.
-- `docs/ROADMAP.md` Phase 2 lists **GitHub repository** ingestion alongside documentation URLs and file
-  upload. `AGENTS.md` §7 treats fetched content as untrusted data and requires external input validation.
-- GitHub's REST API has auth/rate-limit behaviour that differs from the URL fetcher; this task must decide
-  how to handle that safely (no secrets committed; optional token from settings only).
+- `app/routers/health.py` implements `GET /health` (liveness) and `GET /health/ready` (readiness). Readiness
+  currently probes Ollama only; `app/services/qdrant.py::QdrantClient.is_ready` exists and is unit-tested
+  (Task 008) but unused by the health route.
+- `AGENTS.md` §8 requires unit tests to run without a live server (use `httpx.MockTransport`), so the new
+  probes must be injectable/mockable. Keep the existing liveness semantics unchanged (liveness must **not**
+  fail because a downstream dependency is down).
+- Keep infra ports bound to `127.0.0.1`; add no new dependency and no paid service.
 
 ## 3. Exact scope
 
-1. Add a repository-ingestion endpoint (e.g. `POST /documents/repo`) accepting a repository reference
-   (`owner/name`, optional `ref`/branch, optional subpath) plus optional `document_id`/metadata, and map
-   each fetched file to a `document_id` per file (or a deterministic scheme) before delegating to the
-   existing `IngestionService.ingest()`.
-2. Fetch only over the GitHub REST API (or `codeload` tarball) using the **existing shared `httpx`
-   client**; support an optional token via `Settings` (never hardcoded, never logged). Respect rate limits
-   and fail closed with a clear 4xx/5xx on refusal.
-3. Apply the same **SSRF posture** as Task 012 for any raw host it contacts (reuse
-   `app/services/url_fetch.py` where possible) — never fetch an arbitrary user host.
-4. Filter files: include a configurable text/code allowlist (by extension and/or size), skip binaries,
-   vendored dirs, lockfiles and the `.git` history; cap total files and per-file bytes in `Settings`.
-5. Tests: unit tests for ref parsing, file filtering and provenance metadata (mock transport — no live
-   GitHub), API tests for accepted/rejected cases, and one live integration test that **skips** unless
-   network + Qdrant + Ollama + embed model are present.
-6. Consider (only if in scope): wiring the Qdrant readiness probe into `/health/ready`.
+1. Extend `GET /health/ready` to also probe **Qdrant** (via `QdrantClient.is_ready`) and report each
+   dependency's status in the response body. Failure of **any** required dependency ⇒ **503**; otherwise
+   **200**.
+2. Keep `GET /health` (liveness) unchanged in behaviour — it must stay independent of downstream services.
+3. Wire the probe through the existing lifespan-managed client lifecycle (dependency injection), so unit
+   tests can supply a mock transport without a live Qdrant.
+4. Tests: unit/API tests for ready = 200 (all up), ready = 503 (Ollama down), ready = 503 (Qdrant down),
+   and a liveness test proving `/health` stays 200 with dependencies down. Mock the transport; no live
+   server required. Do not add a live-only test unless it can skip honestly when a service is absent.
+5. Consider (only if trivially in scope): including a concise per-dependency status object in the response
+   (e.g. `{"status": "ready", "checks": {"ollama": "ok", "qdrant": "ok"}}`).
 
 ## 4. Files likely to be modified
 
-- `services/api/app/routers/documents.py` — add the repo route (or a small `repositories.py` router).
-- `services/api/app/services/` — a thin GitHub fetch/filter helper (reusing `url_fetch` for the SSRF guard).
-- `services/api/app/config.py` — repo-fetch policy settings (token, file/size caps, allow/deny lists).
-- `services/api/tests/` — new unit + API + live tests.
+- `services/api/app/routers/health.py` — add the Qdrant readiness probe.
+- `services/api/app/main.py` / `services/api/app/clients.py` — only if the probe needs a wiring change
+  (it should reuse the existing Qdrant client dependency).
+- `services/api/tests/test_health.py` — add the ready/liveness cases (mocked transport).
 - `README.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`,
-  `docs/AGENT_HANDOFF.md`, `docs/DECISIONS.md`, and a `docs/TASK_013_REPORT.md` if the owner asks for one.
+  `docs/AGENT_HANDOFF.md` — reflect the new readiness semantics; a `docs/TASK_014_REPORT.md` if the owner
+  asks for one.
 
 ## 5. Acceptance criteria
 
-- A small public repository is fetched, filtered and ingested; a file is searchable via `/vector/search`
-  with repo/path provenance and deletable by document id.
-- The GitHub API is never contacted for a non-GitHub host; rate-limit/refusal is surfaced as a clear error.
-- `pytest -q` green; `ruff check app tests` clean; **no new dependency** without separate approval.
-- No multi-page crawl beyond the selected repo, no ARQ/Redis jobs, no Postgres schema, no changes to the
-  existing RAG pipeline or `/chat/ask`.
+- `GET /health/ready` returns **200** only when Ollama **and** Qdrant are reachable, and **503** otherwise;
+  `GET /health` remains **200** (liveness) regardless.
+- The response body reports per-dependency status.
+- `pytest -q` green; `ruff check app tests` clean; **no new dependency**; no change to the vector,
+  document, upload, URL, GitHub or chat endpoints.
+- No ARQ/Redis jobs, no Postgres schema, no changes to the ingestion or RAG pipeline.
 
 ## 6. Testing requirements
 
-- Unit tests must not require live network or live GitHub/Qdrant/Ollama.
-- The live test may skip only when a service/dependency is genuinely absent (network, Qdrant, Ollama).
+- Unit tests must not require a live server or downloaded models (use `httpx.MockTransport`).
+- Any live test may skip only when a service is genuinely absent (Qdrant/Ollama).
 - Record actual observed output; never fabricate results.
 
 ## 7. Explicit non-goals
@@ -74,15 +78,16 @@ back to the source. This is the last of the three Phase 2 sources named in `docs
 - No LangChain/LangGraph.
 - No ARQ/Redis job queue, no Postgres tables (a separate task).
 - No PDF/DOCX/Office parsing or any new parsing dependency without explicit approval.
-- No changes to the RAG pipeline or `/chat/ask`; ingested files flow through the existing
-  ingestion → retrieval → answer path unchanged.
+- No changes to the ingestion/RAG pipeline or any existing endpoint's contract.
 - Do not use `qwen3:14b`; do not add paid services or paid APIs.
 
 ## 8. Dependencies & blockers
 
 - **Blocked on:** owner approval of this task.
-- Builds on Task 009 (ingestion), Task 011 (upload) and Task 012 (URL + SSRF guard). Requires outbound
-  network (live test) plus the running Qdrant container and the installed `nomic-embed-text` model.
-- **Alternative next tasks** if the owner prefers a different order: (a) wire the Qdrant readiness probe
-  into `/health/ready` (small, high-value), (b) the **ARQ/Redis job queue** so ingestion becomes
-  asynchronous, or (c) hybrid/keyword retrieval + reranking. Each is a separate, approvable task.
+- Requires the running Qdrant container and Ollama for the manual verification; the unit tests need
+  neither.
+- **Alternative next tasks** if the owner prefers a different order: (a) the **ARQ/Redis job queue** so
+  ingestion becomes asynchronous (larger; the natural next big step now that all three sources exist),
+  (b) **hybrid/keyword retrieval + reranking** for answer quality, or (c) the **Postgres metadata layer**
+  (sources/documents/jobs). Each is a separate, approvable task. Publishing Task 013 (feature + docs
+  commits) is also still pending owner approval.
