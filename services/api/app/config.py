@@ -74,6 +74,39 @@ class Settings(BaseSettings):
             m.strip().lower() for m in self.upload_allowed_mime.split(",") if m.strip()
         )
 
+    # URL ingestion (Phase 2, Task 012). A fetched URL is untrusted: the SSRF
+    # guard resolves the host and rejects any prohibited address *before* the
+    # request is made, the body is read with a streaming size cap, and only
+    # text-like content types are decoded and extracted. ``fetch_max_redirects``
+    # bounds the manually re-validated redirect chain. Fail closed.
+    fetch_max_bytes: int = Field(default=2_000_000, gt=0)
+    fetch_timeout_seconds: float = Field(default=10.0, gt=0)
+    fetch_max_redirects: int = Field(default=5, ge=0, le=10)
+    fetch_allowed_schemes: str = "http,https"
+    fetch_allowed_mime: str = "text/plain,text/markdown,text/html,application/xhtml+xml"
+
+    @model_validator(mode="after")
+    def _validate_fetch_policy(self) -> "Settings":
+        if not self.fetch_allowed_scheme_list:
+            raise ValueError("fetch_allowed_schemes must list at least one scheme")
+        if not self.fetch_allowed_mime_list:
+            raise ValueError("fetch_allowed_mime must list at least one MIME type")
+        return self
+
+    @property
+    def fetch_allowed_scheme_list(self) -> frozenset[str]:
+        """Normalised allowlist of accepted URL schemes (lower-case)."""
+        return frozenset(
+            s.strip().lower() for s in self.fetch_allowed_schemes.split(",") if s.strip()
+        )
+
+    @property
+    def fetch_allowed_mime_list(self) -> frozenset[str]:
+        """Normalised allowlist of accepted fetched content types."""
+        return frozenset(
+            m.strip().lower() for m in self.fetch_allowed_mime.split(",") if m.strip()
+        )
+
     # Retrieval-Augmented Generation (Task 010). `rag_top_k` chunk neighbours are
     # retrieved per question and the chat model answers at `rag_temperature`.
     rag_top_k: int = Field(default=4, ge=1, le=20)

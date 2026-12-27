@@ -43,6 +43,39 @@ async def get_http_client(request: Request) -> httpx.AsyncClient:
     return client
 
 
+def create_fetch_client(settings: Settings | None = None) -> httpx.AsyncClient:
+    """Build the HTTP client dedicated to untrusted URL fetches.
+
+    A fetched URL is pinned to a validated IP literal, so its connection pool
+    would be keyed by that IP. Two different hostnames that happen to share an
+    IP must never reuse each other's TLS connection (one host's SNI/``Host``
+    sent over a connection negotiated for another), so keep-alive is disabled
+    here and every hop opens a fresh connection. TLS verification keeps httpx's
+    secure default - nothing here weakens certificate validation.
+
+    This client is kept separate from the pooled :func:`create_http_client` so
+    the Ollama/Qdrant connection pooling is unaffected.
+    """
+    settings = settings or get_settings()
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.fetch_timeout_seconds),
+        limits=httpx.Limits(max_connections=10, max_keepalive_connections=0),
+    )
+
+
+async def get_fetch_client(request: Request) -> httpx.AsyncClient:
+    """FastAPI dependency returning the lifespan-managed URL-fetch client.
+
+    Mirrors :func:`get_http_client`: created lazily and cached on ``app.state``
+    when the lifespan did not run (tests).
+    """
+    client = getattr(request.app.state, "fetch_client", None)
+    if client is None:
+        client = create_fetch_client()
+        request.app.state.fetch_client = client
+    return client
+
+
 def create_qdrant_client(
     settings: Settings | None = None,
     http_client: httpx.AsyncClient | None = None,

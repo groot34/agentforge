@@ -8,12 +8,13 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.clients import create_http_client, create_qdrant_client
+from app.clients import create_fetch_client, create_http_client, create_qdrant_client
 from app.config import get_settings
 from app.routers import chat, documents, health, vector
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantClient, QdrantError
 from app.services.uploads import UploadError
+from app.services.url_fetch import FetchError
 
 logger = logging.getLogger(__name__)
 
@@ -45,10 +46,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     the Qdrant client and the health checks. Closing it on shutdown releases the
     pool for both services (the Qdrant client borrows the same client and has no
     separate connection of its own).
+
+    A second, dedicated client handles untrusted URL fetches: it is pinned to
+    validated IPs and deliberately not keep-alive pooled, so it is kept separate
+    from the shared pool.
     """
     settings = get_settings()
     app.state.http_client = create_http_client(settings)
     logger.info("Shared HTTP client initialised (ollama_host=%s)", settings.ollama_host)
+
+    app.state.fetch_client = create_fetch_client(settings)
 
     app.state.qdrant_client = create_qdrant_client(settings, app.state.http_client)
     logger.info("Qdrant client initialised (qdrant_url=%s)", settings.qdrant_url)
@@ -57,6 +64,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await app.state.fetch_client.aclose()
         await app.state.http_client.aclose()
         logger.info("Shared HTTP client closed")
 
@@ -94,6 +102,10 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(UploadError)
     async def _upload_error_handler(_: Request, exc: UploadError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+    @app.exception_handler(FetchError)
+    async def _fetch_error_handler(_: Request, exc: FetchError) -> JSONResponse:
         return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
     app.include_router(health.router)
