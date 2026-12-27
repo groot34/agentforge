@@ -234,7 +234,8 @@ round-trip skipped because Docker/Qdrant and Ollama were not running). `ruff che
 `Start-Process`/`docker desktop start` did not bring the daemon up), so the live Qdrant integration test was
 **skipped** — reported honestly, not fabricated. One ruff RUF100 error (unused `# noqa: E731`) was fixed by
 removing the stray comments.
-**Git commit:** none — explicitly out of scope (do not commit or push). Change set left uncommitted for review.
+**Git commit:** `5f3e29fc4c9044174412275362d6b54a38f1a0f4` — `feat(api): add Qdrant vector storage and /vector endpoints`
+(committed in Task 008C; not pushed).
 
 ---
 
@@ -269,7 +270,8 @@ test collection removed).
 **Problems:** none with the integration. Host port 8000 was already taken by an unrelated local container
 (`sentinel-incident-investigator`), so the API was bound to `127.0.0.1:8010` for the HTTP checks — a
 deviation from the default port only, no code impact.
-**Git commit:** none — explicitly out of scope (do not commit or push).
+**Git commit:** the Task 008A doc updates are included in commit
+`5f3e29fc4c9044174412275362d6b54a38f1a0f4` (committed in Task 008C; not pushed).
 
 ---
 

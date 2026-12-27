@@ -196,10 +196,11 @@ approved) still occupies disk but was not touched.
 | Branch | `main` (tracks `origin/main`) |
 | Foundation commit | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (`chore: initialise AgentForge project foundation`) |
 | Handover commit | `81f55454613bd1c8e402f80de6cbf945f57f712c` (`docs: update AgentForge project handover and task history`) |
+| Vector-store commit | `5f3e29fc4c9044174412275362d6b54a38f1a0f4` (`feat(api): add Qdrant vector storage and /vector endpoints`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `81f5545` (matches local HEAD) |
-| Working tree | **dirty** — Task 008 (+008A doc updates) code/tests/docs are an uncommitted change set |
+| Remote HEAD | `81f5545` — local `main` is **1 commit ahead** (`5f3e29f` not yet pushed) |
 
-After the Task 010 push the tree was clean at `81f5545`. Task 008 then added application code, tests and
-docs (and Task 008A added live verification results) as a **new uncommitted change set** — deliberately
-**not committed and not pushed** (the task says do not commit or push).
+Task 008's implementation, tests and docs (including the Task 008A live-verification results and this
+commit-hash update) were committed as `5f3e29f` in **Task 008C** — **not pushed** (out of scope). The
+commit-hash doc update made after committing is a small **uncommitted documentation change** left in the
+working tree.

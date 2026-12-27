@@ -56,7 +56,8 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   **no new dependency**. The collection `agentforge_chunks` (768 dims, Cosine) is created at startup.
 - **Initial and handover commits are pushed.** Branch `main` tracks `origin/main`; commits `9311346`
   (foundation) and `81f5545` (handover docs) are on `https://github.com/groot34/agentforge` (public).
-  The Task 008 change set is **uncommitted** (the task forbade committing/pushing).
+- **Task 008 is committed** as `5f3e29f` (`feat(api): add Qdrant vector storage and /vector endpoints`),
+  which is **not yet pushed** — local `main` is 1 commit ahead of `origin/main`.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -123,10 +124,10 @@ approved models are installed; they skip only for that reason.
 
 ## 8. The currently approved task
 
-Task 008 (Qdrant integration & minimal embed-search vertical slice) is **complete and verified live**
-(Task 008A). See `docs/NEXT_TASK.md` for the next proposed task (Task 009 — text chunking & document
-ingestion endpoint), which is **proposed and awaiting owner approval**. Do not begin it, commit, or push
-until it is approved.
+Task 008 (Qdrant integration & minimal embed-search vertical slice) is **complete, verified live**
+(Task 008A) and **committed** as `5f3e29f` (**not pushed**). See `docs/NEXT_TASK.md` for the next
+proposed task (Task 009 — text chunking & document ingestion endpoint), which is **proposed and awaiting
+owner approval**. Do not begin it, commit, or push until it is approved.
 
 ## 9. How to update documentation after you finish
 

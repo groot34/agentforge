@@ -1,7 +1,7 @@
 # Task 008 Report — Qdrant Integration and Vector Storage
 
 **Date:** 2026-12-27 (implementation) · live-verified by **Task 008A** on 2026-12-27.
-**Status:** Complete in the working tree — **not committed, not pushed** (per instructions).
+**Status:** Complete, live-verified, and **committed** as `5f3e29f` (Task 008C; **not pushed**).
 **Scope delivered:** An asynchronous Qdrant vector-storage layer in `services/api`, wired into the
 FastAPI lifespan, with a thin `/vector/*` API, reusing the existing Ollama embedding service. No new
 dependencies; no ingestion/fetchers/chunking, no RAG generation, no LangChain/LangGraph.
@@ -219,28 +219,16 @@ into the first real Phase 2 ingestion step without adding fetchers, jobs or new 
 
 ## 8. Git status
 
-- Branch `main`, tracking `origin/main` at `81f5545` (`docs: update AgentForge project handover and task
-  history`). The Task 008 change set is **uncommitted**.
-- `git status` (uncommitted):
+- Branch `main`, tracking `origin/main`.
+- **Committed in Task 008C** as `5f3e29fc4c9044174412275362d6b54a38f1a0f4`
+  (`feat(api): add Qdrant vector storage and /vector endpoints`) — 20 files changed,
+  1704 insertions(+), 137 deletions(-).
+- **Not pushed.** `origin/main` is at `81f5545`; local `main` is 1 commit ahead.
+- The commit-hash documentation update made after committing (this section, plus the continuity docs) is
+  an **uncommitted documentation change** left in the working tree, as instructed.
 
 ```
-	modified:   .env.example
-	modified:   README.md
-	modified:   docs/ARCHITECTURE.md
-	modified:   docs/DECISIONS.md
-	modified:   services/api/.env.example
-	modified:   services/api/app/clients.py
-	modified:   services/api/app/config.py
-	modified:   services/api/app/main.py
-	untracked:  services/api/app/routers/vector.py
-	            services/api/app/services/qdrant.py
-	            services/api/app/services/vector_store.py
-	            services/api/tests/test_qdrant_live.py
-	            services/api/tests/test_qdrant_unit.py
-	            services/api/tests/test_vector_api.py
-	            services/api/tests/test_vector_store.py
-	            docs/TASK_008_REPORT.md
-	            (plus the modified continuity docs)
+5f3e29f feat(api): add Qdrant vector storage and /vector endpoints
+81f5545 docs: update AgentForge project handover and task history
+9311346 chore: initialise AgentForge project foundation
 ```
-
-- **Nothing was committed and nothing was pushed** — confirmed as required by the task.

@@ -1,8 +1,8 @@
 # Next Task — Task 009: Text chunking & document ingestion endpoint
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Do not commit or push. Task 008 (Qdrant integration & vector storage) is complete and **verified live**
-(Task 008A).
+Do not commit or push. Task 008 (Qdrant integration & vector storage) is complete, **verified live**
+(Task 008A), and committed as `5f3e29f` (**not pushed**).
 
 ---
 
