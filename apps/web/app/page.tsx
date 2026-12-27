@@ -1,5 +1,6 @@
 import BackendStatus from "@/components/backend-status";
 import IngestForm from "@/components/ingest-form";
+import AskForm from "@/components/ask-form";
 
 const FEATURES = [
   {
@@ -77,6 +78,22 @@ export default function Home() {
       </section>
 
       <section className="border-t border-zinc-800/60 bg-zinc-950/60">
+        <div className="mx-auto w-full max-w-5xl px-6 py-16">
+          <h2 className="font-mono text-sm font-semibold text-emerald-400">
+            {"// ask your knowledge base"}
+          </h2>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">
+            Ask a natural-language question and get a grounded answer with the
+            citations it was built from. Answers come only from your ingested
+            sources — when nothing relevant is found, it says so.
+          </p>
+          <div className="mt-6">
+            <AskForm />
+          </div>
+        </div>
+      </section>
+
+      <section className="border-t border-zinc-800/60">
         <div className="mx-auto grid w-full max-w-5xl grid-cols-1 gap-6 px-6 py-16 sm:grid-cols-2">
           {FEATURES.map((f) => (
             <div

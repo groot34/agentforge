@@ -12,6 +12,7 @@
  *   - `POST /jobs/ingest/url`       asynchronous URL ingestion (202 + job id)
  *   - `POST /jobs/ingest/github`    asynchronous GitHub ingestion (202 + job id)
  *   - `GET  /jobs/{job_id}`         job status / result / safe error
+ *   - `POST /chat/ask`              retrieval-augmented question answering
  *
  * Text and file sources stay on the synchronous endpoints; URL and GitHub use
  * the asynchronous job queue (their fetching is the slow part). This mirrors
@@ -24,6 +25,8 @@ export const API_URL =
 
 /** Synchronous embedding can be slow on CPU, so ingestion gets a long budget. */
 const INGEST_TIMEOUT_MS = 120_000;
+/** RAG generation runs the local chat model on CPU, so it needs a long budget too. */
+const ASK_TIMEOUT_MS = 120_000;
 /** Job submission and status polling are cheap; a short timeout surfaces issues. */
 const DEFAULT_TIMEOUT_MS = 20_000;
 
@@ -89,6 +92,26 @@ export interface JobStatus {
   status: JobState;
   result: Record<string, unknown> | null;
   error: string | null;
+}
+
+/**
+ * One citation for a chunk that grounded a RAG answer (`SourceModel` on the
+ * backend). `metadata` carries the chunk's caller/provenance metadata, e.g. the
+ * GitHub `file_path` / `repository_*` keys; it is never fabricated by the UI.
+ */
+export interface AnswerSource {
+  document_id: string | null;
+  chunk_index: number | null;
+  score: number;
+  point_id: string | number;
+  metadata: Record<string, unknown>;
+}
+
+/** Response body of `POST /chat/ask` (`AskResponse` on the backend). */
+export interface AskResponse {
+  answer: string;
+  sources: AnswerSource[];
+  model: string;
 }
 
 interface RequestOptions {
@@ -251,4 +274,25 @@ export function getJobStatus(
   signal?: AbortSignal,
 ): Promise<JobStatus> {
   return request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}`, { signal });
+}
+
+/**
+ * Ask a natural-language question against the ingested knowledge base.
+ *
+ * Calls `POST /chat/ask`; the backend retrieves the closest chunks, generates a
+ * grounded answer and returns the citations those chunks came from. A
+ * whitespace-only question is a `422`, an unavailable Ollama/Qdrant is a `503`.
+ */
+export function ask(question: string, signal?: AbortSignal): Promise<AskResponse> {
+  return request<AskResponse>("/chat/ask", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      question,
+      top_k: null,
+      document_id: null,
+    }),
+    signal,
+    timeoutMs: ASK_TIMEOUT_MS,
+  });
 }
