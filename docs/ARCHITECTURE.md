@@ -1,0 +1,77 @@
+# AgentForge Architecture
+
+## Overview
+
+AgentForge is a modular monolith split into two deployable applications plus managed infrastructure:
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        Browser (Next.js)                     │
+│  apps/web — chat UI, ingestion UI, admin/eval dashboards     │
+└──────────────────────────┬──────────────────────────────────┘
+                           │ HTTPS / JSON (REST + SSE streaming)
+┌──────────────────────────▼──────────────────────────────────┐
+│                     services/api (FastAPI)                   │
+│  ┌────────────┐  ┌─────────────┐  ┌───────────────────────┐  │
+│  │ Ingestion  │  │   RAG / QA  │  │   LangGraph Agents    │  │
+│  │ pipeline   │  │  service    │  │  (planner, tools)     │  │
+│  └─────┬──────┘  └──────┬──────┘  └───────────┬───────────┘  │
+└────────┼────────────────┼─────────────────────┼──────────────┘
+         │                │                     │
+   ┌─────▼─────┐   ┌──────▼──────┐      ┌───────▼────────┐
+   │  Ollama   │   │   Qdrant    │      │ PostgreSQL +   │
+   │ (chat +   │   │ (vectors)   │      │ Redis (queue)  │
+   │ embeddings│   │             │      │                │
+   └───────────┘   └─────────────┘      └────────────────┘
+```
+
+## Components
+
+### apps/web — Next.js + TypeScript
+
+- Chat interface with streaming responses (Server-Sent Events from FastAPI).
+- Source management UI: add GitHub repo, URL, or upload document.
+- Status pages: ingestion jobs, index stats.
+- Later phases: evaluation dashboard, tracing viewer.
+
+### services/api — FastAPI (Python 3.12)
+
+Layered internally; still one deployable service (modular monolith):
+
+- `routers/` — HTTP endpoints (sources, chat, jobs, health).
+- `ingestion/` — fetchers (GitHub API, URL crawler, file upload), text splitters, embedder, Qdrant writer. Runs as background jobs.
+- `rag/` — retriever (hybrid: vector + optional keyword), prompt assembly, generator.
+- `agents/` — LangGraph graphs: question router → retrieve → answer; later a planner agent with tools (search docs, read source, cite).
+- `observability/` — LangSmith-free local tracing: structured logs + OpenTelemetry-ready hooks.
+
+### Infrastructure (Docker Compose)
+
+- `qdrant/qdrant` — vector database (collections per source type).
+- `postgres:16` — metadata: users/sources/documents/jobs/eval results.
+- `redis:7` — job queue (ARQ or Dramatiq) + optional response cache.
+- `ollama/ollama` — local LLM + embedding inference.
+- `api`, `web` — application containers.
+
+## Key design decisions
+
+1. **Local-first inference.** Ollama serves both chat completions and embeddings. No external API dependency; Gemini free tier is an optional provider behind an interface, never required.
+2. **Modular monolith, not microservices.** One FastAPI process owns ingestion, RAG, and agents. Splitting now adds Docker/ops complexity with zero benefit at this scale. Internal module boundaries keep future extraction possible.
+3. **Qdrant over pgvector/Chroma.** Qdrant has a clean REST/gRPC API, Docker image, payload filtering (filter by source/repo), and is the industry-standard local vector DB. Postgres stays for relational metadata — each tool does what it does best.
+4. **Redis for jobs, not Celery.** A lightweight async queue (ARQ) fits FastAPI's async model and one-person ops burden. Celery adds a broker+worker+beat complexity we don't need yet.
+5. **LangGraph over raw LangChain chains.** Agents need cycles (plan → tool → reflect → retry). LangGraph models that as explicit state graphs; LangChain supplies models, retrievers, and tools.
+6. **Chunking strategy.** Recursive character splitting (~512–1024 tokens, 15% overlap) for docs/code; code-aware splitting for repos later. Chunk metadata (source, path, commit SHA) stored in Qdrant payloads for citations.
+7. **Hardware-aware model sizes.** GTX 1650 (4 GB VRAM) + 16 GB RAM means small quantized models (≤4B params) run acceptably; 7B models are CPU-bound and slow. See TECH_STACK.md.
+
+## Data flow
+
+**Ingestion:** source → fetch → clean/normalize → chunk → embed (Ollama) → upsert Qdrant + metadata Postgres → job status Redis/Postgres.
+
+**Query:** question → embed → Qdrant similarity search (top-k, payload-filtered) → assemble prompt with citations → Ollama generate → stream answer + sources to UI.
+
+**Agent mode (later):** LangGraph router decides between direct RAG answer, multi-step retrieval, or tool use (e.g., "compare these two repos" → fetch both → retrieve → synthesize).
+
+## Security & safety
+
+- No secrets committed; `.env` files gitignored; Docker secrets later if needed.
+- Upload validation (size limits, MIME allowlist) before ingestion.
+- Prompt-injection awareness: retrieved content is treated as data, wrapped in delimited context blocks.

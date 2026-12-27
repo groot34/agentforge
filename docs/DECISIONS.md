@@ -1,0 +1,127 @@
+# Architectural Decisions — AgentForge
+
+Chronological record of significant architectural decisions and their reasoning.
+Append new entries; do not rewrite past ones. Format: **Date — Decision** with Context/Decision/Rationale.
+
+---
+
+## 2026-12-14 — Ollama runs natively on Windows, not in Docker
+
+**Context.** Ollama must use the NVIDIA GTX 1650 (4 GB VRAM). Docker on Windows (WSL2) does not
+reliably pass the GPU through.
+**Decision.** Install and run Ollama natively on Windows (`127.0.0.1:11434`); keep it out of Compose.
+**Rationale.** Preserves GPU access with the least friction; the machine is the deployment target.
+Infra containers stay GPU-free.
+
+## 2026-12-14 — Qdrant chosen as the vector database
+
+**Context.** Options considered: Qdrant, pgvector, Chroma, Weaviate, Milvus.
+**Decision.** Use Qdrant (`qdrant/qdrant:v1.13.6`), REST/gRPC, cosine distance, payload filtering.
+**Rationale.** Purpose-built vector store with an excellent filtering story (filter by source/repo),
+a clean HTTP API and a maintained Docker image. Keeps PostgreSQL focused on relational metadata —
+each tool does what it does best. pgvector/Chroma were rejected for weaker filtering/scale ergonomics.
+
+## 2026-12-14 — PostgreSQL for relational metadata
+
+**Context.** Sources, documents, chunk indexes, jobs and (later) evaluation runs are relational.
+**Decision.** PostgreSQL 16 for metadata and job state; vectors live in Qdrant.
+**Rationale.** Mature transactions, constraints and querying for the non-vector data; avoids
+overloading the vector store with relational concerns. Host port is **15432** (see `DECISIONS` note
+in `PROJECT_STATE.md` / README) because `5432` is taken by a native Windows PostgreSQL.
+
+## 2026-12-14 — Redis + ARQ for background jobs (planned)
+
+**Context.** Ingestion is slow and must be asynchronous, retryable and observable. Options: Celery,
+Dramatiq, ARQ.
+**Decision.** Use Redis 7 with **ARQ** as the async job queue (Phase 2).
+**Rationale.** ARQ is async-native and fits FastAPI's event loop with minimal ops; Celery adds a
+broker + worker + beat topology that a single-developer project does not need yet. Redis also serves
+as an optional cache. *Not implemented yet — planned.*
+
+## 2026-12-14 — FastAPI for the backend
+
+**Context.** Backend serves JSON + streaming (SSE) endpoints and orchestrates async I/O.
+**Decision.** FastAPI (with uvicorn) on Python 3.12, Pydantic v2 settings.
+**Rationale.** First-class async, automatic OpenAPI docs, Pydantic validation, and a lifespan model
+that cleanly manages async clients (DB, Qdrant, Redis, HTTP).
+
+## 2026-12-14 — LangGraph to be introduced later, not now
+
+**Context.** The platform will eventually need multi-step, tool-using agents with cycles
+(plan → tool → reflect → retry).
+**Decision.** Defer LangChain/LangGraph to the agentic phase. Phase 1 integrates Ollama's HTTP API directly.
+**Rationale.** Understand the raw model integration and failure modes before layering a framework;
+avoids premature abstraction and keeps dependencies lean. Agents map naturally onto LangGraph's
+state graphs when the time comes.
+
+## 2026-12-14 — Modular monolith, not microservices
+
+**Context.** Candidate split: ingestion, RAG, agents as separate services.
+**Decision.** One FastAPI process owning ingestion, RAG and agents, with internal module boundaries.
+**Rationale.** A microservice split adds Docker/ops/network complexity with zero benefit at this
+scale and on this hardware. Internal boundaries keep future extraction possible if the need arises.
+
+## 2026-12-14 — Small local models preferred
+
+**Context.** GTX 1650 has 4 GB VRAM; 16 GB RAM is shared with OS, Docker and browser.
+**Decision.** Default to small quantized models (`qwen2.5:3b-instruct`, `nomic-embed-text`); avoid 7B+.
+**Rationale.** Larger models spill to CPU and become CPU-bound (a 14B model took ~1 minute per
+response in testing). Small models keep the iteration loop usable on this hardware.
+
+## 2026-12-14 — No paid APIs or services
+
+**Context.** The project must be free to develop and run.
+**Decision.** Local-first inference via Ollama; any external provider (e.g. Gemini free tier) is an
+*optional* provider behind an interface, never a hard dependency.
+**Rationale.** No API keys, credit cards, subscriptions or cloud bills; keeps the project accessible
+and self-contained. Paid observability/eval SaaS is avoided in favour of local tracing.
+
+## 2026-12-14 — Single shared HTTP client via FastAPI lifespan
+
+**Context.** Phase 1 created a new `httpx.AsyncClient` per call (audit finding).
+**Decision.** Create one `httpx.AsyncClient` in the FastAPI lifespan, close it on shutdown, and share
+it with the Ollama service and health checks (dependency injection). Per-request timeouts still apply.
+**Rationale.** Reuses the connection pool, centralises limits/timeout configuration, and gives future
+Postgres/Qdrant/Redis clients a single, obvious lifecycle location. Transient clients remain available
+for tests/scripts that call the service functions directly.
+
+## 2026-12-14 — Embedding dimension is an explicit, validated contract
+
+**Context.** A vector-width mismatch between the embedding model and the Qdrant collection silently
+breaks upserts.
+**Decision.** Expose `OLLAMA_EMBED_DIM` (default 768 for `nomic-embed-text`) in settings and validate
+every embedding response against it; raise `OllamaError` on mismatch.
+**Rationale.** Fails loudly and early, and gives Phase 2 a single source of truth for collection sizing.
+
+## 2026-12-14 — Next.js 16.5.1 kept (no downgrade)
+
+**Context.** The plan specified Next.js 15, but `create-next-app@latest` installed 16.5.1 and the code
+was written against it (`LayoutProps<"/">`, `cacheComponents`, Turbopack CSS rules).
+**Decision.** Keep 16.5.1; update documentation to match.
+**Rationale.** The app is internally consistent and has no compatibility defect; a downgrade would
+break Next-16-only APIs for no benefit.
+
+## 2026-12-14 — Embedding contract confirmed at 768 (Task 005)
+
+**Context.** The `OLLAMA_EMBED_DIM=768` contract (above) was asserted but not yet checked against the
+real model.
+**Decision.** Keep 768. `nomic-embed-text` was installed and a live embedding returned exactly 768
+finite floats (L2 norm ≈ 1.0); a 768-dim Cosine Qdrant collection accepted it and self-scored 1.0.
+**Rationale.** The contract now rests on a real measurement, so Phase 2 can size the Qdrant collection
+at 768 without a follow-up migration.
+
+## 2026-12-27 — Two engineering tracks; model work runs in free cloud notebooks
+
+**Context.** The project has two distinct goals: building the product (RAG, agents, backend,
+deployment) and understanding the model layer (training, fine-tuning, quantisation). The local
+machine tops out at a GTX 1650 with 4 GB VRAM, so real training is not feasible locally.
+
+**Decision.** Maintain two parallel tracks, documented in `README.md` and `docs/ROADMAP.md`:
+**Track A — AI application engineering** (the phased roadmap) and **Track B — AI model engineering**
+(PyTorch/Transformers, datasets, training fundamentals, LoRA/QLoRA, evaluation, quantisation), run in
+portable, free notebooks on Google Colab and Kaggle.
+
+**Rationale.** Keeps the product roadmap focused while giving model work a home that does not depend
+on local GPU capacity or on paid/quota-limited services. Consistent with the "no paid APIs or
+services" and "small local models preferred" decisions, and keeps Track B portable and reproducible
+across machines.
