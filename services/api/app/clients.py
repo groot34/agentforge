@@ -8,11 +8,16 @@ instead of a fresh client being built per call.
 
 from __future__ import annotations
 
+from dataclasses import replace as _replace
+
 import httpx
+from arq.connections import ArqRedis, RedisSettings, create_pool
 from fastapi import Request
+from redis.exceptions import RedisError
 
 from app.config import Settings, get_settings
 from app.services.qdrant import QdrantClient
+from app.services.queue import QueueError
 
 
 def create_http_client(settings: Settings | None = None) -> httpx.AsyncClient:
@@ -110,3 +115,51 @@ async def get_qdrant_client(request: Request) -> QdrantClient:
         client = create_qdrant_client(get_settings(), http_client)
         request.app.state.qdrant_client = client
     return client
+
+
+def build_redis_settings(settings: Settings | None = None) -> RedisSettings:
+    """Derive ARQ's Redis connection settings from the configured ``redis_url``.
+
+    Credentials and the database number travel in the URL (via the environment),
+    never in source. The connect timeout is bounded and retries kept minimal so
+    an unreachable Redis fails fast instead of stalling startup or a request.
+    """
+    settings = settings or get_settings()
+    return _replace(
+        RedisSettings.from_dsn(settings.redis_url),
+        conn_timeout=settings.redis_connect_timeout_seconds,
+        conn_retries=1,
+        conn_retry_delay=0,
+    )
+
+
+async def create_redis_pool(settings: Settings | None = None) -> ArqRedis:
+    """Create the ARQ Redis pool used to enqueue and inspect background jobs.
+
+    Reuses the already-running Redis 7 container (``infra/docker-compose.yml``)
+    and binds the pool to the configured job queue name, so AgentForge jobs stay
+    isolated from anything else sharing the Redis instance.
+    """
+    settings = settings or get_settings()
+    return await create_pool(
+        build_redis_settings(settings),
+        default_queue_name=settings.job_queue_name,
+    )
+
+
+async def get_redis_pool(request: Request) -> ArqRedis:
+    """FastAPI dependency returning the lifespan-managed ARQ Redis pool.
+
+    Mirrors :func:`get_http_client`: created lazily and cached on ``app.state``
+    when the lifespan did not run (tests). A connection failure is surfaced as
+    :class:`QueueError` so the job endpoints return a precise ``503`` rather than
+    an opaque ``500``.
+    """
+    pool = getattr(request.app.state, "redis_pool", None)
+    if pool is None:
+        try:
+            pool = await create_redis_pool()
+        except (TimeoutError, RedisError, OSError) as exc:
+            raise QueueError("job queue unavailable") from exc
+        request.app.state.redis_pool = pool
+    return pool

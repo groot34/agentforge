@@ -1,6 +1,7 @@
 """Application configuration via environment variables / .env file."""
 
 from functools import lru_cache
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -35,7 +36,12 @@ class Settings(BaseSettings):
     # so their URLs stay optional. Values (which may carry credentials) come from
     # the environment, never source.
     database_url: str | None = None
-    redis_url: str | None = None
+    # Redis backs the ARQ background job queue (Phase 2, Task 015). It runs in
+    # Docker (infra/docker-compose.yml) bound to the IPv4 loopback (127.0.0.1),
+    # which is why the default uses ``127.0.0.1`` and not ``localhost``: on
+    # Windows ``localhost`` resolves to ``::1`` first and the IPv6-only connect
+    # hangs. The URL may carry a password, so it is never logged or echoed.
+    redis_url: str = "redis://127.0.0.1:6379/0"
     qdrant_url: str = "http://localhost:6333"
     # Collection that stores embedded text chunks. Sized from ollama_embed_dim so
     # a width mismatch between the model and the collection cannot occur silently.
@@ -160,6 +166,28 @@ class Settings(BaseSettings):
     # retrieved per question and the chat model answers at `rag_temperature`.
     rag_top_k: int = Field(default=4, ge=1, le=20)
     rag_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+
+    # Background ingestion jobs (Phase 2, Task 015). Async ingestion is queued on
+    # Redis and executed by an ARQ worker. The queue name isolates AgentForge
+    # jobs; the timeout bounds a single job; the result retention bounds how long
+    # a finished job is queryable; concurrency stays small because embedding is
+    # CPU/GPU bound on the dev machine; retries are bounded with a linear backoff.
+    job_queue_name: str = "agentforge:jobs"
+    job_timeout_seconds: int = Field(default=300, gt=0)
+    job_result_retention_seconds: int = Field(default=3600, ge=0)
+    job_max_concurrency: int = Field(default=2, ge=1, le=10)
+    job_max_tries: int = Field(default=3, ge=1, le=10)
+    job_retry_defer_seconds: float = Field(default=5.0, gt=0)
+    # Bound on establishing the Redis connection so an unreachable Redis fails
+    # fast instead of stalling startup or a request.
+    redis_connect_timeout_seconds: float = Field(default=2.0, gt=0)
+
+    @model_validator(mode="after")
+    def _validate_redis(self) -> "Settings":
+        scheme = urlsplit(self.redis_url).scheme.lower()
+        if scheme not in {"redis", "rediss"}:
+            raise ValueError("redis_url must be a redis:// or rediss:// URL")
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

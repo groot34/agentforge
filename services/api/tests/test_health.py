@@ -3,12 +3,14 @@
 No external dependency and no model is needed: the readiness probe's HTTP and
 Qdrant clients are supplied through the app's dependency overrides, backed by an
 ``httpx.MockTransport`` that fakes Ollama (``/api/version``) and Qdrant
-(``/readyz``). Healthy, unreachable, timeout and unhealthy responses are all
+(``/readyz``), and the ARQ Redis pool is installed on ``app.state`` as an
+in-memory fake. Healthy, unreachable, timeout and unhealthy responses are all
 exercised without a live server.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -18,12 +20,30 @@ from httpx import ASGITransport
 
 from app.clients import get_http_client, get_qdrant_client
 from app.main import app
+from app.routers import health
 from app.services.qdrant import QdrantClient
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
 OLLAMA_PATH = "/api/version"
 QDRANT_PATH = "/readyz"
+
+
+class _FakeRedisPool:
+    """Minimal stand-in for the ARQ Redis pool used by the readiness probe."""
+
+    def __init__(self, *, fail_ping: bool = False, ping_delay: float = 0.0) -> None:
+        self.fail_ping = fail_ping
+        self.ping_delay = ping_delay
+        self.ping_calls = 0
+
+    async def ping(self):
+        self.ping_calls += 1
+        if self.ping_delay:
+            await asyncio.sleep(self.ping_delay)
+        if self.fail_ping:
+            raise ConnectionError("redis down")
+        return True
 
 
 @pytest.fixture
@@ -34,7 +54,7 @@ async def client() -> AsyncIterator[httpx.AsyncClient]:
 
 
 def _handler(*, ollama: str = "ok", qdrant: str = "ok") -> Handler:
-    """Build a MockTransport handler for the two dependency probes.
+    """Build a MockTransport handler for the two HTTP dependency probes.
 
     ``ollama``/``qdrant`` select the simulated response for that dependency:
     ``"ok"`` (200), ``"unreachable"`` (connection refused), ``"timeout"`` (read
@@ -57,8 +77,10 @@ def _handler(*, ollama: str = "ok", qdrant: str = "ok") -> Handler:
 
 
 @asynccontextmanager
-async def _dependencies(handler: Handler) -> AsyncIterator[list[httpx.Request]]:
-    """Install mock HTTP + Qdrant clients on the app for the duration of a test.
+async def _dependencies(
+    handler: Handler, *, redis: _FakeRedisPool | None = None
+) -> AsyncIterator[list[httpx.Request]]:
+    """Install mock HTTP, Qdrant and Redis dependencies on the app for one test.
 
     Records every outgoing probe request so tests can assert the paths and the
     timeouts applied.
@@ -76,12 +98,15 @@ async def _dependencies(handler: Handler) -> AsyncIterator[list[httpx.Request]]:
         vector_size=768,
         http_client=mock_http,
     )
+    previous_pool = getattr(app.state, "redis_pool", None)
+    app.state.redis_pool = redis or _FakeRedisPool()
     app.dependency_overrides[get_http_client] = lambda: mock_http
     app.dependency_overrides[get_qdrant_client] = lambda: mock_qdrant
     try:
         yield calls
     finally:
         app.dependency_overrides.clear()
+        app.state.redis_pool = previous_pool
         await mock_http.aclose()
 
 
@@ -94,23 +119,32 @@ async def test_health_returns_ok(client: httpx.AsyncClient) -> None:
 async def test_health_is_liveness_only_and_ignores_dependencies(
     client: httpx.AsyncClient,
 ) -> None:
-    """Liveness stays 200 even when both dependencies are down."""
-    async with _dependencies(_handler(ollama="unreachable", qdrant="unreachable")):
+    """Liveness stays 200 even when every dependency is down."""
+    async with _dependencies(
+        _handler(ollama="unreachable", qdrant="unreachable"),
+        redis=_FakeRedisPool(fail_ping=True),
+    ):
         resp = await client.get("/health")
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
 
 
 async def test_ready_when_all_dependencies_healthy(client: httpx.AsyncClient) -> None:
-    async with _dependencies(_handler()) as calls:
+    pool = _FakeRedisPool()
+    async with _dependencies(_handler(), redis=pool) as calls:
         resp = await client.get("/health/ready")
 
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ready", "checks": {"ollama": "ok", "qdrant": "ok"}}
-    # Each dependency is probed exactly once, with a bounded timeout.
+    assert resp.json() == {
+        "status": "ready",
+        "checks": {"ollama": "ok", "qdrant": "ok", "redis": "ok"},
+    }
+    # Each HTTP dependency is probed exactly once, with a bounded timeout.
     assert sorted(call.url.path for call in calls) == [OLLAMA_PATH, QDRANT_PATH]
     for call in calls:
         assert call.extensions["timeout"]["read"] == 5.0
+    # Redis is pinged exactly once.
+    assert pool.ping_calls == 1
 
 
 async def test_ready_degraded_when_qdrant_unavailable(client: httpx.AsyncClient) -> None:
@@ -120,7 +154,7 @@ async def test_ready_degraded_when_qdrant_unavailable(client: httpx.AsyncClient)
     assert resp.status_code == 503
     assert resp.json() == {
         "status": "degraded",
-        "checks": {"ollama": "ok", "qdrant": "unavailable"},
+        "checks": {"ollama": "ok", "qdrant": "unavailable", "redis": "ok"},
     }
 
 
@@ -130,7 +164,7 @@ async def test_ready_degraded_when_qdrant_times_out(client: httpx.AsyncClient) -
     assert resp.status_code == 503
     assert resp.json() == {
         "status": "degraded",
-        "checks": {"ollama": "ok", "qdrant": "unavailable"},
+        "checks": {"ollama": "ok", "qdrant": "unavailable", "redis": "ok"},
     }
 
 
@@ -143,7 +177,7 @@ async def test_ready_degraded_when_qdrant_response_is_unhealthy(
     assert resp.status_code == 503
     assert resp.json() == {
         "status": "degraded",
-        "checks": {"ollama": "ok", "qdrant": "unavailable"},
+        "checks": {"ollama": "ok", "qdrant": "unavailable", "redis": "ok"},
     }
 
 
@@ -155,17 +189,50 @@ async def test_ready_degraded_when_ollama_unreachable_qdrant_healthy(
     assert resp.status_code == 503
     assert resp.json() == {
         "status": "degraded",
-        "checks": {"ollama": "unreachable", "qdrant": "ok"},
+        "checks": {"ollama": "unreachable", "qdrant": "ok", "redis": "ok"},
+    }
+
+
+async def test_ready_degraded_when_redis_unavailable(client: httpx.AsyncClient) -> None:
+    """Ollama + Qdrant healthy, Redis unreachable -> 503 with redis flagged."""
+    async with _dependencies(_handler(), redis=_FakeRedisPool(fail_ping=True)):
+        resp = await client.get("/health/ready")
+    assert resp.status_code == 503
+    assert resp.json() == {
+        "status": "degraded",
+        "checks": {"ollama": "ok", "qdrant": "ok", "redis": "unavailable"},
+    }
+
+
+async def test_ready_degraded_when_redis_times_out(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ping that exceeds the readiness budget is reported, not hung on."""
+    monkeypatch.setattr(health, "READINESS_TIMEOUT_SECONDS", 0.05)
+    pool = _FakeRedisPool(ping_delay=0.5)
+    async with _dependencies(_handler(), redis=pool):
+        resp = await client.get("/health/ready")
+    assert resp.status_code == 503
+    assert resp.json() == {
+        "status": "degraded",
+        "checks": {"ollama": "ok", "qdrant": "ok", "redis": "unavailable"},
     }
 
 
 async def test_ready_degraded_when_both_dependencies_unavailable(
     client: httpx.AsyncClient,
 ) -> None:
-    async with _dependencies(_handler(ollama="unreachable", qdrant="unreachable")):
+    async with _dependencies(
+        _handler(ollama="unreachable", qdrant="unreachable"),
+        redis=_FakeRedisPool(fail_ping=True),
+    ):
         resp = await client.get("/health/ready")
     assert resp.status_code == 503
     assert resp.json() == {
         "status": "degraded",
-        "checks": {"ollama": "unreachable", "qdrant": "unavailable"},
+        "checks": {
+            "ollama": "unreachable",
+            "qdrant": "unavailable",
+            "redis": "unavailable",
+        },
     }

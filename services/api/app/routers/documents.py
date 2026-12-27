@@ -17,19 +17,14 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.clients import get_fetch_client, get_http_client, get_qdrant_client
-from app.services.github_fetch import (
-    GitHubError,
-    RepoRef,
-    fetch_file_text,
-    list_repository_files,
-    parse_repository,
-    resolve_ref,
+from app.services.ingest_tasks import (
+    FileOutcome,
+    GitHubIngestSummary,
+    ingest_github_source,
+    ingest_url_source,
 )
 from app.services.ingestion import IngestionService, build_ingestion_service
-from app.services.ollama import OllamaError
-from app.services.qdrant import QdrantError
 from app.services.uploads import extract_text, read_bounded
-from app.services.url_fetch import FetchError, fetch_text
 from app.services.vector_store import build_vector_store
 
 logger = logging.getLogger(__name__)
@@ -189,15 +184,12 @@ async def ingest_url(
     unsupported content type → 415, empty/undecodable → 422, upstream failure or
     timeout → 502. The extracted text flows through the same `IngestionService`.
     """
-    document = await fetch_text(
-        payload.url, settings=service.settings, client=fetch_client
-    )
-    metadata = dict(payload.metadata)
-    metadata.setdefault("source_url", payload.url)
-    result = await service.ingest(
-        text=document.text,
+    result = await ingest_url_source(
+        service,
+        fetch_client,
+        url=payload.url,
         document_id=payload.document_id,
-        metadata=metadata,
+        metadata=payload.metadata,
     )
     return IngestResponse(
         document_id=result.document_id,
@@ -261,31 +253,35 @@ class GitHubIngestResponse(BaseModel):
     failed: list[GitHubFileResult]
 
 
-def _file_document_id(prefix: str, repo_slug: str, path: str) -> str:
-    """Stable, repository-scoped per-file document id (latest-state identity).
-
-    The id is ``<prefix>:<owner>/<repo>:<path>`` and deliberately **excludes** the
-    commit SHA: a newer commit's version of a file then targets the *same* id and
-    **replaces** the earlier content instead of accumulating a second, stale copy.
-    The repository identity keeps files of two different repositories isolated
-    (even under a shared caller prefix) and the path keeps a repository's files
-    from mixing under one id. The commit that produced the current content is
-    recorded in metadata (``repository_commit``), not in the id.
-    """
-    return f"{prefix}:{repo_slug}:{path}"
+def _github_file_result(outcome: FileOutcome) -> GitHubFileResult:
+    """Map a service-level file outcome onto the API response model."""
+    return GitHubFileResult(
+        path=outcome.path,
+        document_id=outcome.document_id,
+        chunks=outcome.chunks,
+        reason=outcome.reason,
+    )
 
 
-def _github_metadata(repo: RepoRef, listing_ref: str, commit_sha: str, path: str) -> dict[str, Any]:
-    """Source provenance written onto every chunk (authoritative, not spoofable)."""
-    return {
-        "source_type": "github",
-        "repository_url": f"https://github.com/{repo.slug}",
-        "repository_owner": repo.owner,
-        "repository_name": repo.repo,
-        "repository_ref": listing_ref,
-        "repository_commit": commit_sha,
-        "file_path": path,
-    }
+def _github_response(summary: GitHubIngestSummary) -> GitHubIngestResponse:
+    """Map a service-level repository summary onto the API response model."""
+    return GitHubIngestResponse(
+        repository_url=summary.repository_url,
+        owner=summary.owner,
+        repository=summary.repository,
+        ref=summary.ref,
+        commit_sha=summary.commit_sha,
+        files_selected=summary.files_selected,
+        files_processed=summary.files_processed,
+        files_skipped=summary.files_skipped,
+        files_failed=summary.files_failed,
+        files_excluded=summary.files_excluded,
+        total_chunks=summary.total_chunks,
+        limit_reached=summary.limit_reached,
+        documents=[_github_file_result(o) for o in summary.documents],
+        skipped=[_github_file_result(o) for o in summary.skipped],
+        failed=[_github_file_result(o) for o in summary.failed],
+    )
 
 
 @router.post(
@@ -324,107 +320,12 @@ async def ingest_github_repository(
     disallowed host or a truncated (too-large) file tree → 502, oversize
     individual file → 413 (per-file, skipped).
     """
-    settings = service.settings
-    repo = resolve_ref(parse_repository(payload.repository_url), payload.ref)
-    listing = await list_repository_files(
-        repo, settings=settings, client=fetch_client
+    summary = await ingest_github_source(
+        service,
+        fetch_client,
+        repository_url=payload.repository_url,
+        ref=payload.ref,
+        document_id=payload.document_id,
+        metadata=payload.metadata,
     )
-
-    base = (payload.document_id or "").strip()
-    prefix = base or "github"
-
-    documents: list[GitHubFileResult] = []
-    skipped: list[GitHubFileResult] = []
-    failed: list[GitHubFileResult] = []
-    total_chunks = 0
-    total_bytes = 0
-
-    for candidate in listing.candidates:
-        document_id = _file_document_id(prefix, repo.slug, candidate.path)
-        if total_bytes >= settings.github_max_total_bytes:
-            skipped.append(
-                GitHubFileResult(path=candidate.path, reason="total size limit reached")
-            )
-            continue
-        try:
-            text = await fetch_file_text(
-                repo,
-                listing.commit_sha,
-                candidate.path,
-                settings=settings,
-                client=fetch_client,
-            )
-        except FetchError as exc:
-            skipped.append(GitHubFileResult(path=candidate.path, reason=str(exc)))
-            continue
-        except GitHubError as exc:
-            failed.append(GitHubFileResult(path=candidate.path, reason=str(exc)))
-            continue
-
-        size = len(text.encode("utf-8"))
-        if total_bytes + size > settings.github_max_total_bytes:
-            skipped.append(
-                GitHubFileResult(path=candidate.path, reason="total size limit reached")
-            )
-            continue
-        total_bytes += size
-
-        metadata = dict(payload.metadata)
-        metadata.update(_github_metadata(repo, listing.ref, listing.commit_sha, candidate.path))
-        try:
-            # Failure-safe replace: the deterministic id means re-ingesting the
-            # same repo/file overwrites its earlier chunks, but the old content is
-            # only removed after the new content is written, so a failed embed or
-            # store leaves the previously ingested document intact.
-            result = await service.replace_document(
-                text=text, document_id=document_id, metadata=metadata
-            )
-        except (OllamaError, QdrantError) as exc:
-            failed.append(GitHubFileResult(path=candidate.path, reason=str(exc)))
-            continue
-
-        documents.append(
-            GitHubFileResult(
-                path=candidate.path, document_id=result.document_id, chunks=result.chunks
-            )
-        )
-        total_chunks += result.chunks
-
-    # Latest-state identity: a file this commit removed or renamed away would
-    # otherwise leave its earlier chunks behind as stale, duplicated results, so
-    # prune the repository's documents whose path is no longer selected. Only a
-    # complete listing is authoritative about which files still exist, so a capped
-    # (limit_reached) listing is never used for pruning (a truncated tree already
-    # failed above). Present files — including any that failed to re-ingest — keep
-    # their previous version, and the repository filter keeps other repositories
-    # untouched. Cleanup is best-effort: it never fails a request whose files were
-    # ingested.
-    if not listing.limit_reached:
-        try:
-            await service.prune_stale_documents(
-                match_key="repository_url",
-                match_value=f"https://github.com/{repo.slug}",
-                path_key="file_path",
-                keep_paths={candidate.path for candidate in listing.candidates},
-                scope_prefix=f"{repo.subpath}/" if repo.subpath else "",
-            )
-        except QdrantError as exc:
-            logger.warning("Stale document cleanup failed for %s: %s", repo.slug, exc)
-
-    return GitHubIngestResponse(
-        repository_url=f"https://github.com/{repo.slug}",
-        owner=repo.owner,
-        repository=repo.repo,
-        ref=listing.ref,
-        commit_sha=listing.commit_sha,
-        files_selected=len(listing.candidates),
-        files_processed=len(documents),
-        files_skipped=len(skipped),
-        files_failed=len(failed),
-        files_excluded=listing.ignored_files,
-        total_chunks=total_chunks,
-        limit_reached=listing.limit_reached,
-        documents=documents,
-        skipped=skipped,
-        failed=failed,
-    )
+    return _github_response(summary)

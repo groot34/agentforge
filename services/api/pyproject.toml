@@ -12,6 +12,11 @@ dependencies = [
     # Multipart/form-data parsing, required by FastAPI/Starlette for file uploads
     # (Task 011). Approved and recorded in docs/DECISIONS.md.
     "python-multipart>=0.0.9,<1.0",
+    # Background job queue (Task 015). ARQ runs async jobs on Redis; the `redis`
+    # client is ARQ's own transport dependency. Approved and recorded in
+    # docs/DECISIONS.md.
+    "arq>=0.26,<1.0",
+    "redis>=5.0,<6.0",
 ]
 
 [dependency-groups]
