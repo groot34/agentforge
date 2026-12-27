@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 015 — asynchronous ingestion via ARQ/Redis: dedicated worker, `/jobs/*` submit + status endpoints, Redis readiness check, `arq`+`redis` dependency; **not committed** — plus a post-implementation reliability review that fixed a zero-progress GitHub false-`complete`, suite now 323 passed).
+**Last updated:** 2026-12-27 (Task 015 — asynchronous ingestion via ARQ/Redis: dedicated worker, `/jobs/*` submit + status endpoints, Redis readiness check, `arq`+`redis` dependency; **committed + pushed** — `17e985a` feature + `3036cdf` docs, HEAD `3036cdf`; includes a post-implementation reliability review that fixed a zero-progress GitHub false-`complete`, suite now 323 passed).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -605,7 +605,7 @@ and the `arq`+`redis` dependency; code + tests + docs, plus the Windows `localho
 default fix, and a post-implementation reliability review that fixed a zero-progress GitHub
 false-`complete` and added 4 regression tests)
 is complete and verified **live** (319 passed, 0 skipped, plus a real end-to-end job run; **323 passed**
-after the reliability review) — **not committed**.
+after the reliability review) and **published** (`17e985a` feature + `3036cdf` docs; HEAD `3036cdf`).
 **Task 014** (Qdrant readiness integrated into `GET /health/ready` — the readiness probe now
 checks Ollama **and** Qdrant with a per-dependency status and a bounded 5 s timeout, reusing
 `QdrantClient.is_ready`; `/health` stays a dependency-free liveness probe; code + tests + docs)
@@ -673,22 +673,20 @@ approved) still occupies disk but was not touched.
 | GitHub docs commit | `92cfd741e748e6f8e25f1e64ad6bf833aa284d45` (`docs: record Task 013 GitHub ingestion and versioning`) |
 | Readiness commit | `d563635` (`feat(api): include Qdrant in readiness checks`) |
 | Readiness docs commit | `13a7709` (`docs: record Task 014 readiness integration`) |
+| Jobs commit | `17e985a` (`feat(api): add asynchronous ingestion jobs`) |
+| Jobs docs commit | `3036cdf` (`docs: record Task 015 reliability review`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `13a7709` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `3036cdf` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
-**Task 010** feature (`03ad032`) and its docs commit (`7f44cab`, Task 010C), the **Task 011** feature
-(`e8da3b0`) + docs (`c9fe25d`) commits, the **Task 012** feature (`d35efa7`) + docs (`d95b0d0`) commits,
-and the **Task 013** feature (`ab5b8b8`) + docs (`92cfd74`) commits
-are **pushed** to `origin/main` (remote HEAD `92cfd74`; local `main` in sync). **Task 014** (Qdrant
-readiness integrated into `GET /health/ready` — Ollama **and** Qdrant probed with a per-dependency status
-and a 5 s timeout, reusing `QdrantClient.is_ready`; `/health` kept as a dependency-free liveness probe) is
-implemented, verified live (289 passed, 0 skipped) and **published** (`d563635` feature + `13a7709` docs;
-remote HEAD is now `13a7709` and local `main` is in sync with `origin/main`). **Task 015**
-(asynchronous ingestion via ARQ/Redis — the worker `app/worker.py`, the shared composition
-`app/services/ingest_tasks.py`, the queue wrapper `app/services/queue.py`, the `/jobs/*` API
-`app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`, the Redis readiness check, the config/job
-settings, the `arq`+`redis` dependency, plus the `localhost`→`127.0.0.1` Redis default fix) is
-implemented, verified **live** (319 passed, 0 skipped + a real end-to-end job) and documented but **not
-committed**. The working tree holds the uncommitted Task 015 change set; nothing was committed or pushed by
-this task.
+**Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
+(`c9fe25d`) commits, the **Task 012** feature (`d35efa7`) + docs (`d95b0d0`) commits, the **Task 013**
+feature (`ab5b8b8`) + docs (`92cfd74`) commits, and the **Task 014** feature (`d563635`) + docs
+(`13a7709`) commits are **pushed** to `origin/main`. **Task 015** (asynchronous ingestion via ARQ/Redis —
+the worker `app/worker.py`, the shared composition `app/services/ingest_tasks.py`, the queue wrapper
+`app/services/queue.py`, the `/jobs/*` API `app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`,
+the Redis readiness check, the config/job settings, the `arq`+`redis` dependency, plus the
+`localhost`→`127.0.0.1` Redis default fix and the post-implementation reliability review that fixed a
+zero-progress GitHub false-`complete`) is implemented, verified **live** (323 passed, 0 skipped after the
+review + a real end-to-end job) and **published** (`17e985a` feature + `3036cdf` docs). Remote HEAD is now
+`3036cdf`; local `main` is **in sync** with `origin/main` and the working tree is clean.

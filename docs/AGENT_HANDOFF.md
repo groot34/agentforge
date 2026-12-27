@@ -63,7 +63,7 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **319 passed, 0 skipped** (Task 015, live stack up — the live Ollama tests, the live
+- Backend tests: **323 passed, 0 skipped** (Task 015 incl. its reliability review, live stack up — the live Ollama tests, the live
   Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip, the live upload
   round-trip and the live GitHub round-trip all ran). When Ollama/Docker are down the live tests **skip**
   for that honest reason.
@@ -142,14 +142,14 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   is a separate process** (`python -m arq app.worker.WorkerSettings` in `services/api`) — start it next to
   the API; a queued job does not run without it. `REDIS_URL` must be `redis://127.0.0.1:6379/0` (not
   `localhost`) on Windows.
-- **The foundation, handover, vector-store, ingestion, RAG and GitHub commits are on `main`.** Commits
-  `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`, `e8da3b0`,
-  `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`, `d563635` and `13a7709` are on
-  `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with `origin/main`
-  (remote HEAD `13a7709`).
-- **Tasks 009–014 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`,
-  `e8da3b0`+`c9fe25d`, `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`). **Task 015 is
-  complete and verified live but not committed** — the workspace holds the Task 015 change set.
+- **The foundation, handover, vector-store, ingestion, RAG, GitHub, readiness and jobs commits are on
+  `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`,
+  `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`, `d563635`, `13a7709`, `17e985a` and
+  `3036cdf` are on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with
+  `origin/main` (remote HEAD `3036cdf`).
+- **Tasks 009–015 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
+  `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`). **Task 015 is
+  complete, reviewed, verified live and published** (the workspace is clean).
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -202,7 +202,7 @@ be running for `/health/ready`; readiness is 503 if either is unavailable.
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 319 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 323 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -239,8 +239,9 @@ only for that reason.
 the worker `app/worker.py`, the shared `app/services/ingest_tasks.py` composition, the queue wrapper
 `app/services/queue.py`, the `/jobs/*` API `app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`, the
 Redis readiness check and the `arq`+`redis` dependency, plus the Windows `localhost`→`127.0.0.1` Redis
-default fix) is **complete and verified live (319 passed, 0 skipped + a real end-to-end job)** but **not
-committed** — the workspace holds the Task 015 change set. Task 014 (Qdrant readiness
+default fix, plus its post-implementation reliability review) is **complete, reviewed and verified live
+(323 passed, 0 skipped + a real end-to-end job)** and **published** (`17e985a` feature + `3036cdf` docs).
+Task 014 (Qdrant readiness
 integration) is likewise complete, verified live (289 passed, 0 skipped) and **published**
 (`d563635` + `13a7709`). Task 013
 (GitHub repository ingestion source, plus its reliability/security and versioning reviews) is complete,
@@ -249,8 +250,8 @@ an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 
 the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
 `7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
 and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (**Task 016 — frontend ingestion +
-job-status UI**), which is **proposed and awaiting owner approval**, along with publishing the outstanding
-Tasks 014 + 015 commits. Do not begin a new task, commit, or push until the owner approves.
+job-status UI**), which is **proposed and awaiting owner approval**. Do not begin a new task, commit, or
+push until the owner approves.
 
 ## 9. How to update documentation after you finish
 

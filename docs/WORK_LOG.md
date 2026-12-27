@@ -889,4 +889,29 @@ tests` → **All checks passed!**
 
 ---
 
+## Task 015 — Publication (commit + push)
+
+**Date:** 2026-12-27
+**Work completed:** Committed and pushed the Task 015 change set to `origin/main` as two commits —
+implementation and documentation kept separate, staged with explicit paths (never `git add .`/`-A`). A
+secret scan (token/key patterns across `*.{py,toml,md,example,yml,yaml,json,env}`) and a generated-file
+check found nothing; only Task 015 files were present. The remote was a clean fast-forward (local ahead 2,
+behind 0; `origin/main` HEAD was exactly `13a7709`), so no force-push/rebase/history rewrite was needed.
+**Commits:**
+- `17e985a` — `feat(api): add asynchronous ingestion jobs` (15 files: `worker.py`,
+  `services/{ingest_tasks,queue}.py`, `routers/{jobs,documents,health}.py`, `clients.py`, `config.py`,
+  `main.py`, `pyproject.toml`, `.env.example` x2, `tests/{test_worker,test_jobs_api,test_health}.py`)
+- `3036cdf` — `docs: record Task 015 reliability review` (8 files: `TASK_015_REPORT.md` (new), `README.md`,
+  `docs/{AGENT_HANDOFF,ARCHITECTURE,DECISIONS,NEXT_TASK,PROJECT_STATE,WORK_LOG}.md`)
+**Commands executed:** `git status --short`; `git branch --show-current`; `git log -5 --oneline`;
+`git diff --stat`; `git diff --check`; `git add <explicit paths>`; `git commit -m ...` (x2);
+`git fetch origin`; `git status -sb`; `git push origin main`.
+**Tests and results:** no new tests (a publication/handover task); the carried-forward verified state is
+**323 passed, 0 skipped** and `ruff` clean (see the reliability-review entry above). Push output:
+`13a7709..3036cdf  main -> main` (exit 0); local `main` **in sync** with `origin/main`; working tree clean.
+**Problems:** none.
+**Git commit:** `17e985a` (feature) + `3036cdf` (docs), pushed to `origin/main`; remote HEAD `3036cdf`.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

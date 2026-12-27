@@ -1,7 +1,7 @@
 # Task 015 Report — Asynchronous ingestion with ARQ and Redis
 
 **Date:** 2026-12-27
-**Status:** Complete, verified live (319 passed, 0 skipped), **not committed**.
+**Status:** Complete, reviewed, verified live (323 passed, 0 skipped), **committed and pushed** (`17e985a` feature + `3036cdf` docs; HEAD `3036cdf`).
 **Owner-approved dependencies:** `arq`, `redis` (the only new dependencies).
 
 This report follows the 14 items requested in the Task 015 specification.
@@ -281,15 +281,17 @@ Two natural candidates (either is a separate, approvable task):
 
 ## 14. Final Git status and confirmation
 
-- No commit and no push were performed. The working tree holds the uncommitted Task 015 change set
-  (new: `worker.py`, `services/queue.py`, `services/ingest_tasks.py`, `routers/jobs.py`,
-  `tests/test_jobs_api.py`, `tests/test_worker.py`; modified: `clients.py`, `config.py`, `main.py`,
-  `routers/health.py`, `routers/documents.py`, `tests/test_health.py`, `pyproject.toml`, both
-  `.env.example` files and the documentation).
+- The change set was committed and pushed to `origin/main` as two commits — `17e985a`
+  (`feat(api): add asynchronous ingestion jobs`: `worker.py`, `services/queue.py`,
+  `services/ingest_tasks.py`, `routers/jobs.py`, `tests/test_jobs_api.py`, `tests/test_worker.py`,
+  `clients.py`, `config.py`, `main.py`, `routers/health.py`, `routers/documents.py`,
+  `tests/test_health.py`, `pyproject.toml` and both `.env.example` files) and `3036cdf`
+  (`docs: record Task 015 reliability review`). Clean fast-forward: `13a7709..3036cdf  main -> main`.
 - No secrets were committed or exposed; no paid service was introduced; the existing synchronous
   ingestion behaviour was not changed.
-- No destructive Git operations were used.
-- Task 015 stops here and awaits owner review before any commit or push.
+- No destructive Git operations were used (no force-push, rebase, reset, clean or stash).
+- Branch `main`, HEAD `3036cdf`; local `main` is **in sync** with `origin/main` and the working tree is
+  clean. The post-implementation reliability review follows in §15.
 
 ## 15. Reliability review (post-implementation, 2026-12-27)
 
@@ -340,4 +342,5 @@ expires starts a fresh job.
 All checks passed!
 ```
 
-No commit and no push were performed; no destructive Git operations were used.
+At review time no commit and no push had been performed; the reviewed change set was subsequently
+published (see §14). No destructive Git operations were used.

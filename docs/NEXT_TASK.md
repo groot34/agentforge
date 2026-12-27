@@ -1,14 +1,14 @@
 # Next Task — Task 016: Frontend ingestion + job-status UI
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Task 015 (asynchronous ingestion via an ARQ/Redis job queue) is complete and **verified live**
-(319 passed, 0 skipped + a real end-to-end job) but **not committed** — the workspace holds the Task 015
-change set. Task 014 (Qdrant readiness integrated into `/health/ready`) is likewise
+Task 015 (asynchronous ingestion via an ARQ/Redis job queue) is complete, reviewed and **verified live**
+(323 passed, 0 skipped + a real end-to-end job) and **published** (`17e985a` feature + `3036cdf` docs).
+Task 014 (Qdrant readiness integrated into `/health/ready`) is likewise
 complete, verified live (289 passed, 0 skipped) and **published** (`d563635` + `13a7709`). Task 013 (GitHub repository
 ingestion source) is complete, verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` +
 `92cfd74`).
 
-Publishing Task 015 (feature + docs commits) is also still pending owner approval.
+Nothing else is pending to publish — the working tree is clean and `main` is in sync with `origin/main`.
 
 ---
 
@@ -79,7 +79,7 @@ crawling, new backend ingestion sources, new models.
 
 ## 7. Dependencies & blockers
 
-- **Blocked on:** owner approval. Also decides whether Tasks 014/015 are published first.
+- **Blocked on:** owner approval (Tasks 014/015 are already published).
 - Requires the running stack (API, ARQ worker, Redis, Qdrant, Ollama) for a live manual check; the build
   and type checks need no services.
 
@@ -89,5 +89,3 @@ crawling, new backend ingestion sources, new models.
   does not exist); replaces Redis-only job status with durable history. A larger, backend-heavy task.
 - **(c) Hybrid/keyword retrieval + reranking** — improve RAG answer quality for the existing `/chat/ask`
   loop; no new infrastructure, backend-only.
-
-Publishing the outstanding Task 014 + Task 015 commits is also a separate, approvable step.

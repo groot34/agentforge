@@ -220,10 +220,11 @@ round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_
 round-trip (`test_rag_live.py`) and the live GitHub round-trip (`test_github_live.py`) additionally need
 Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 015, Redis + Qdrant + Ollama up): **319 passed, 0 skipped** — the live
-Ollama tests, the live Qdrant round-trip, the live document-ingestion round-trip, the live upload
-round-trip, the live RAG round-trip and the live GitHub round-trip all ran, plus a real end-to-end job
-submission → worker execution → status check against the live Redis. Earlier live run (Task 014, Qdrant +
+Latest verified live run (Task 015 incl. its reliability review, Redis + Qdrant + Ollama up): **323
+passed, 0 skipped** — the live Ollama tests, the live Qdrant round-trip, the live document-ingestion
+round-trip, the live upload round-trip, the live RAG round-trip and the live GitHub round-trip all ran,
+plus a real end-to-end job submission → worker execution → status check against the live Redis. Earlier
+live run (Task 014, Qdrant +
 Ollama up): **289 passed, 0 skipped**. Earlier live run (Task 013 incl. its
 reliability/security and versioning reviews, same stack): **282 passed, 0 skipped**. Earlier live run
 (Task 012, same stack):
