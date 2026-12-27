@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 007).
+**Last updated:** 2026-12-27 (Task 008A — live verification).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -11,11 +11,14 @@ Single source of truth for the current repository state. Update after every task
 
 ## 1. Current phase
 
-**Phase 1 — Foundation, with Task 004 corrections and Task 005 model verification applied.**
-Phases 0 (audit/planning) and 1 (scaffold) are complete. Phase 2 (ingestion pipeline) has **not** started.
-Task 006 (GitHub baseline & repository preparation) and Task 007 (initial commit & push) are complete:
-repository hygiene, the two engineering tracks in the docs, and the initial foundation commit
-**committed and pushed** to `origin/main` (see §11).
+**Phase 2 — Ingestion, just started.** Phases 0 (audit/planning) and 1 (foundation) are complete.
+Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-storage layer with a thin
+API surface (embed-upsert, semantic search, metadata retrieval, delete). The ingestion pipeline itself
+(fetchers, chunking, background jobs) has **not** started.
+
+Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push) and 010 (push the
+documentation commit) are complete; the foundation and handover commits are **pushed** to
+`origin/main` (see §11).
 
 The project runs two parallel **engineering tracks** — AI application engineering (the phases below)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation in free
@@ -32,9 +35,13 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Ollama input/response validation, embedding-dimension contract | Implemented, Tested (unit mocked + live) |
 | Backend | `GET /health` (liveness) | Implemented, Tested |
 | Backend | `GET /health/ready` (readiness; Ollama only) | Implemented, Tested |
+| Backend | Qdrant REST client (`app/services/qdrant.py`) with lifecycle wiring | Implemented, **Verified live** (Task 008A unit + live round-trip) |
+| Backend | Vector store service (`app/services/vector_store.py`): embed + store/search | Implemented, **Verified live** (Task 008A) |
+| Backend | Vector API (`/vector/*`): upsert, search, retrieve, delete | Implemented, **Verified live** via real HTTP (Task 008A) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
-| Infra | Qdrant 768-dim cosine collection (create/insert/search) | Verified manually over REST; **no client code yet** |
+| Infra | Qdrant 768-dim cosine collection (create/insert/search) | Verified live (Task 005 REST; Task 008A through the app) |
+| Infra | Collection bootstrap on startup (768 dims, Cosine, idempotent) | Implemented; **Verified live** (Task 008A created `agentforge_chunks` 768/Cosine); best-effort when Qdrant is down |
 
 ## 3. Directory structure (actual)
 
@@ -54,12 +61,16 @@ AgentForge/
 ├── services/
 │   └── api/                      # FastAPI (Python 3.12)
 │       ├── app/
-│       │   ├── main.py           # app factory + lifespan
+│       │   ├── main.py           # app factory + lifespan (HTTP + Qdrant clients, collection bootstrap)
 │       │   ├── config.py         # pydantic-settings
-│       │   ├── clients.py        # shared httpx.AsyncClient factory + dependency
+│       │   ├── clients.py        # shared httpx client + Qdrant client factories & dependencies
 │       │   ├── routers/health.py # /health, /health/ready
-│       │   └── services/ollama.py# generate_response(), generate_embedding()
-│       ├── tests/                # test_health.py, test_ollama.py, test_ollama_unit.py
+│       │   ├── routers/vector.py # /vector/* (upsert, search, retrieve, delete)
+│       │   └── services/
+│       │       ├── ollama.py       # generate_response(), generate_embedding()
+│       │       ├── qdrant.py       # QdrantClient (thin async REST client)
+│       │       └── vector_store.py # VectorStore (embed + store/search)
+│       ├── tests/                # health, ollama (unit + live), qdrant (unit + live), vector (store + api)
 │       ├── pyproject.toml
 │       └── .env.example
 ├── infra/
@@ -84,6 +95,9 @@ AgentForge/
 | Qdrant / PostgreSQL / Redis (images) | `qdrant/qdrant:v1.13.6` / `postgres:16-alpine` / `redis:7-alpine` |
 | Ollama | 0.34.4 (native Windows) |
 
+No new Python dependency was added for Task 008: Qdrant is reached over its REST API through the
+existing `httpx` client (see `docs/DECISIONS.md`).
+
 ## 5. Model installation status
 
 | Model | Role | Installed? |
@@ -101,70 +115,91 @@ Docker Compose (`infra/docker-compose.yml`), all bound to `127.0.0.1`:
 
 | Service | Host port | Observed |
 |---|---|---|
-| `agentforge-postgres` | **15432** → 5432 | healthy |
-| `agentforge-qdrant` | 6333 (HTTP), 6334 (gRPC) | healthy |
-| `agentforge-redis` | 6379 | healthy |
+| `agentforge-postgres` | **15432** → 5432 | healthy (confirmed Task 008A) |
+| `agentforge-qdrant` | 6333 (HTTP), 6334 (gRPC) | healthy — `/readyz` → `all shards are ready` (Task 008A) |
+| `agentforge-redis` | 6379 | healthy (confirmed Task 008A) |
 
-Ollama listens on `127.0.0.1:11434` (native, not containerised).
-The FastAPI API (`:8000`) and Next.js web (`:3000`) are **not** started by the infrastructure — run them manually.
+Ollama listens on `127.0.0.1:11434` (native, not containerised) — version `0.34.4`, confirmed reachable
+in Task 008A. The FastAPI API (`:8000`) and Next.js web (`:3000`) are **not** started by the
+infrastructure — run them manually. (Note: host port 8000 was occupied by an unrelated local container
+at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
 
-`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q` on 2026-12-14 (Task 005):
+### Live run — Task 008A, 2026-12-27 (all services up)
+
+`services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
 
 ```
-15 passed, 0 skipped
+43 passed in 37.36s
 ```
 
-- All tests now run: health tests, the readiness-degraded test, the `httpx.MockTransport` Ollama unit
-  tests, **and** the two live Ollama integration tests (which previously skipped because the approved
-  models were not pulled).
-- `ruff check app tests` → **clean**. Frontend `npm run lint` → clean; `npx tsc --noEmit` → clean.
+- **43 passed, 0 skipped.** All four live tests ran and passed: the 3 live Ollama tests
+  (`test_ollama.py`) and the live Qdrant round-trip (`test_qdrant_live.py`).
+- `ruff check app tests` → **All checks passed!** Frontend `npm run lint` / `npx tsc --noEmit` unchanged
+  by this task (backend-only change).
 
-Live model verification (Task 005, native Ollama 0.34.4):
+Live manual verification (Task 008A, via the running API): `POST /vector/points` → 201 with point ids;
+`POST /vector/search` returned the semantically closest chunk first (cat `0.681` > space `0.412`);
+`GET /vector/points/{id}` returned the metadata payload; `DELETE` returned `{"deleted":1}` and a
+subsequent `GET` returned **404**; `/health` → 200 and `/health/ready` → 200. After cleanup
+`agentforge_chunks` held **0** points and the test collection `agentforge_itest` was **absent**.
 
-| Check | Observed |
-|---|---|
-| Chat (`qwen2.5:3b-instruct`) | `"pong"`; warm ≈ **23.6 tok/s** (26 tokens in 1.10 s) |
-| Embedding (`nomic-embed-text`) | **768** floats, all finite, L2 norm ≈ 1.0; warm ≈ 3.2 s |
-| Empty input | `ValueError` (chat + embed) |
-| Bad model / unreachable host | `OllamaError` (chat + embed) |
-| `/health` | 200 `{"status":"ok"}` |
-| `/health/ready` | 200 `{"status":"ready","checks":{"ollama":"ok"}}` |
-| Qdrant 768-dim cosine | create → upsert 2 pts → search (self-sim 1.0, decoy 0.013) → delete (404 after) |
+### Earlier run — Task 008 implementation, services down
+
+`39 passed, 4 skipped` (the 4 live tests skipped because Docker/Qdrant and Ollama were not running). The
+39 unit/API tests run with no service and are backed by `httpx.MockTransport`.
+
+Unit tests (Task 008) assert, via a mocked transport: collection create + idempotency, upsert body/params,
+search parsing, retrieve, delete, dimension-mismatch `ValueError`, invalid `limit` `ValueError`,
+HTTP-error→`QdrantError`, transport-error→`QdrantError`, `is_ready`; plus the embed→store→search path,
+`OllamaError`/`QdrantError` propagation, and the API status codes (201/200/404/422/503).
+
+Startup resilience check (Task 008, Qdrant unreachable): the lifespan logged
+`WARNING app.main Qdrant unavailable at startup; collection not ensured: Qdrant request failed: All connection attempts failed`
+and still initialised the app (`STARTUP_OK`).
+
+Historical reference (Task 005, 2026-12-14): `pytest -q` → **15 passed, 0 skipped**, with live chat
+(`"pong"`) and embeddings (768 floats, L2 norm ≈ 1.0) verified manually and a hand-run 768-dim cosine
+Qdrant round-trip.
 
 ## 8. Known limitations (honest)
 
-- **No persistence/ingestion code** — the 768-dim Qdrant check was done by hand over REST; there is no
-  Qdrant/Postgres/Redis client, schema, collection bootstrap, chunker, or job queue yet.
-- `/health/ready` checks **Ollama only**; Postgres/Qdrant/Redis checks are pending until their clients exist.
+- **No ingestion pipeline** — there are no fetchers (GitHub/URL/file), no chunker, and no ARQ/Redis job
+  queue. The vector API stores whatever text a caller submits; it does not yet split documents.
+- **No RAG/answer endpoint** — retrieval is exposed, but there is no prompt assembly or generation step.
+- `/health/ready` checks **Ollama only**; the Qdrant readiness probe (`QdrantClient.is_ready`) exists but
+  is not yet wired into `/health/ready`. Postgres/Redis checks are pending until their clients exist.
 - No authentication; API binds `0.0.0.0` in the default config (dev-only).
 - No Dockerfiles / application containers (planned for a later phase).
 - Chat was validated with a short prompt only; long-context and streaming behaviour are untested.
 
 ## 9. Current blockers
 
-None blocking. The initial commit is **committed and pushed** (Task 007). The docs updated after the
-push are a new, uncommitted change set — deliberately left for review (no amend; no second commit).
-`qwen3:14b` (~9.3 GB, not approved) still occupies disk but was not touched.
+None blocking. Task 008 (and its live verification Task 008A) is complete in the working tree but
+**uncommitted** (per instructions) — a new change set awaiting review. `qwen3:14b` (~9.3 GB, not
+approved) still occupies disk but was not touched.
 
 ## 10. What is implemented vs. tested vs. unverified (summary)
 
 - **Implemented + Tested (live):** settings/config, lifespan HTTP client, health endpoints, Ollama chat
-  and 768-dim embeddings against the approved models, Ollama validation & error paths, frontend shell.
-- **Verified manually (no code):** Qdrant 768-dim cosine create/insert/search.
-- **Not implemented:** ingestion, chunking, Qdrant/Postgres/Redis clients, ARQ jobs, RAG, agents.
+  and 768-dim embeddings, the Qdrant REST client, the vector store service, the `/vector/*` API and the
+  startup collection bootstrap — all exercised against the real stack in Task 008A.
+- **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
+  implemented in code and re-verified end to end in Task 008A).
+- **Not implemented:** ingestion/chunking, RAG Q&A, ARQ jobs, Postgres/Redis clients, agents.
 
-## 11. Git & remote status (Task 007)
+## 11. Git & remote status
 
 | Item | Value |
 |---|---|
 | Branch | `main` (tracks `origin/main`) |
-| Initial commit | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (`chore: initialise AgentForge project foundation`) |
+| Foundation commit | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (`chore: initialise AgentForge project foundation`) |
+| Handover commit | `81f55454613bd1c8e402f80de6cbf945f57f712c` (`docs: update AgentForge project handover and task history`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (matches local) |
-| Push | `git push -u origin main` → `9311346` pushed; upstream set |
-| Working tree | clean at push time (51 files committed) |
+| Remote HEAD | `81f5545` (matches local HEAD) |
+| Working tree | **dirty** — Task 008 (+008A doc updates) code/tests/docs are an uncommitted change set |
 
-After the push, the handover docs were updated for Task 007, producing a **new uncommitted change set**
-that was intentionally **not** amended into the commit and **not** committed.
+After the Task 010 push the tree was clean at `81f5545`. Task 008 then added application code, tests and
+docs (and Task 008A added live verification results) as a **new uncommitted change set** — deliberately
+**not committed and not pushed** (the task says do not commit or push).

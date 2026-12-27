@@ -125,3 +125,29 @@ portable, free notebooks on Google Colab and Kaggle.
 on local GPU capacity or on paid/quota-limited services. Consistent with the "no paid APIs or
 services" and "small local models preferred" decisions, and keeps Track B portable and reproducible
 across machines.
+
+## 2026-12-27 — Qdrant accessed over its REST API (no SDK dependency) — Task 008
+
+**Context.** Phase 2 needs a Qdrant client. Two options were considered: (A) a thin REST client over
+the existing shared `httpx.AsyncClient`, or (B) add the `qdrant-client` SDK (a new dependency
+requiring explicit approval).
+**Decision.** Option A. `app/services/qdrant.py` speaks Qdrant's HTTP/JSON API directly and borrows
+the lifespan-managed `httpx.AsyncClient`; no third-party Qdrant package is added.
+**Rationale.** Zero new dependencies (satisfies the dependency rules and needs no approval), one
+connection-pool and one lifecycle location (consistent with the Ollama service), and full control
+over the small set of operations needed. The SDK can be reconsidered later if advanced features
+(gRPC, complex filtering) justify it — it would be an explicit, recorded decision.
+
+## 2026-12-27 — Vector storage service boundary and collection defaults — Task 008
+
+**Context.** Embedding (Ollama) and vector storage (Qdrant) must compose without duplicating logic,
+and route handlers must stay thin.
+**Decision.** Introduce `app/services/vector_store.py::VectorStore`, which owns *only* the join
+between `generate_embedding()` and the Qdrant client (`upsert_text`, `search`, `retrieve`, `delete`).
+The collection is created idempotently at startup, sized from `OLLAMA_EMBED_DIM` (**768**) with
+**Cosine** distance, and named by the configurable `QDRANT_COLLECTION` (default `agentforge_chunks`).
+Collection bootstrap is best-effort: a Qdrant outage logs a warning and does not stop the API.
+**Rationale.** Keeps storage logic out of routers, reuses the single embedding implementation, and
+ties collection width to the already-validated dimension contract so a silent mismatch cannot occur.
+Best-effort startup keeps the API usable (`/health` and Ollama routes) when Qdrant is down, while
+vector endpoints fail cleanly with 503.

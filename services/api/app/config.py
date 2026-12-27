@@ -30,12 +30,17 @@ class Settings(BaseSettings):
     api_log_level: str = "INFO"
     cors_origins: str = "http://localhost:3000"
 
-    # Infrastructure connections. The clients land in Phase 2, so these are
-    # optional for now — Phase 1 runs with no data stores configured. Values
-    # (which may carry credentials) come from the environment, never source.
+    # Infrastructure connections. Qdrant is used from Phase 2 (Task 008) and has
+    # a documented local default; Postgres and Redis clients land in later phases,
+    # so their URLs stay optional. Values (which may carry credentials) come from
+    # the environment, never source.
     database_url: str | None = None
     redis_url: str | None = None
-    qdrant_url: str | None = None
+    qdrant_url: str = "http://localhost:6333"
+    # Collection that stores embedded text chunks. Sized from ollama_embed_dim so
+    # a width mismatch between the model and the collection cannot occur silently.
+    qdrant_collection: str = "agentforge_chunks"
+    qdrant_timeout_seconds: float = Field(default=10.0, gt=0)
 
     @property
     def cors_origin_list(self) -> list[str]:

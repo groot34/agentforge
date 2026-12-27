@@ -12,6 +12,7 @@ import httpx
 from fastapi import Request
 
 from app.config import Settings, get_settings
+from app.services.qdrant import QdrantClient
 
 
 def create_http_client(settings: Settings | None = None) -> httpx.AsyncClient:
@@ -39,4 +40,40 @@ async def get_http_client(request: Request) -> httpx.AsyncClient:
     if client is None:
         client = create_http_client()
         request.app.state.http_client = client
+    return client
+
+
+def create_qdrant_client(
+    settings: Settings | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> QdrantClient:
+    """Build the Qdrant client, reusing the shared HTTP connection pool.
+
+    The Qdrant client has no connection lifecycle of its own — it borrows the
+    lifespan-managed ``httpx.AsyncClient`` — so its "lifecycle" is the shared
+    client's: created on startup, closed on shutdown.
+    """
+    settings = settings or get_settings()
+    if http_client is None:
+        http_client = create_http_client(settings)
+    return QdrantClient(
+        base_url=settings.qdrant_url,
+        collection=settings.qdrant_collection,
+        vector_size=settings.ollama_embed_dim,
+        http_client=http_client,
+        timeout=settings.qdrant_timeout_seconds,
+    )
+
+
+async def get_qdrant_client(request: Request) -> QdrantClient:
+    """FastAPI dependency returning the lifespan-managed Qdrant client.
+
+    Mirrors :func:`get_http_client`: if the lifespan did not run (tests), the
+    client is created lazily and cached on ``app.state``.
+    """
+    client = getattr(request.app.state, "qdrant_client", None)
+    if client is None:
+        http_client = await get_http_client(request)
+        client = create_qdrant_client(get_settings(), http_client)
+        request.app.state.qdrant_client = client
     return client

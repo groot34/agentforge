@@ -38,11 +38,15 @@ AgentForge is a modular monolith split into two deployable applications plus man
 
 Layered internally; still one deployable service (modular monolith):
 
-- `routers/` — HTTP endpoints (sources, chat, jobs, health).
-- `ingestion/` — fetchers (GitHub API, URL crawler, file upload), text splitters, embedder, Qdrant writer. Runs as background jobs.
-- `rag/` — retriever (hybrid: vector + optional keyword), prompt assembly, generator.
-- `agents/` — LangGraph graphs: question router → retrieve → answer; later a planner agent with tools (search docs, read source, cite).
-- `observability/` — LangSmith-free local tracing: structured logs + OpenTelemetry-ready hooks.
+- `routers/` — HTTP endpoints. Implemented: `health` (`/health`, `/health/ready`) and `vector`
+  (`/vector/*`). Planned: sources, chat, jobs.
+- `services/` — integrations. Implemented: `ollama` (chat + embeddings), `qdrant` (thin REST client)
+  and `vector_store` (embeds text via Ollama and stores/searches it in Qdrant). `clients.py` owns the
+  shared `httpx.AsyncClient` and the Qdrant client lifecycle (FastAPI lifespan).
+- `ingestion/` — fetchers (GitHub API, URL crawler, file upload), text splitters, embedder, Qdrant writer. Runs as background jobs. *(planned)*
+- `rag/` — retriever (hybrid: vector + optional keyword), prompt assembly, generator. *(planned)*
+- `agents/` — LangGraph graphs: question router → retrieve → answer; later a planner agent with tools (search docs, read source, cite). *(planned)*
+- `observability/` — LangSmith-free local tracing: structured logs + OpenTelemetry-ready hooks. *(planned)*
 
 ### Infrastructure (Docker Compose)
 
@@ -69,6 +73,10 @@ Layered internally; still one deployable service (modular monolith):
 **Query:** question → embed → Qdrant similarity search (top-k, payload-filtered) → assemble prompt with citations → Ollama generate → stream answer + sources to UI.
 
 **Agent mode (later):** LangGraph router decides between direct RAG answer, multi-step retrieval, or tool use (e.g., "compare these two repos" → fetch both → retrieve → synthesize).
+
+*Implemented so far (Task 008):* the embed → store and embed → search primitives exist as
+`VectorStore` behind `/vector/*` — the vector half of the query flow. Chunking, ingestion, prompt
+assembly and generation are still to come.
 
 ## Security & safety
 

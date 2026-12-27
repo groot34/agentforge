@@ -173,4 +173,104 @@ uncommitted change set** (not amended, not re-committed, per instructions).
 
 ---
 
+## Task 010 — Push the documentation commit
+
+**Date:** 2026-12-27
+**Work completed:** Verified the working tree was clean and `main` was exactly one commit ahead of
+`origin/main`; confirmed the commit message; pushed and verified local HEAD equals the remote `main`.
+**Commands executed (real results):**
+- `git status` → clean; `git branch -vv` → `main 81f5545`.
+- `git rev-list --left-right --count origin/main...HEAD` → `0 1` (one commit ahead).
+- `git log -1 --format=%s` → `docs: update AgentForge project handover and task history`.
+- `git push -u origin main` → `9311346..81f5545  main -> main`.
+- `git ls-remote origin refs/heads/main` → `81f55454613bd1c8e402f80de6cbf945f57f712c` (matches local HEAD).
+
+**Files created/modified:** none (push only).
+**Tests and results:** no application tests run (no code changed); push verified against the remote.
+**Problems:** none.
+**Git commit:** pushed existing commit `81f5545` — `docs: update AgentForge project handover and task history`.
+
+---
+
+## Task 008 — Qdrant integration & minimal embed-search vertical slice
+
+**Date:** 2026-12-27
+**Work completed:**
+- Introduced `app/services/qdrant.py`: a thin async Qdrant REST client over the shared
+  `httpx.AsyncClient` (**Option A — no new dependency**, recorded in `docs/DECISIONS.md`). `QdrantError`;
+  frozen `Point`/`ScoredPoint` dataclasses; `collection_exists`, `ensure_collection` (idempotent, 768-dim
+  Cosine sized from `ollama_embed_dim`), `upsert`, `search`, `retrieve`, `delete`, `delete_collection`,
+  `is_ready`; input/dimension validation; transport + HTTP errors converted to `QdrantError`.
+- Added `app/services/vector_store.py`: `VectorStore` (`ensure_collection`, `upsert_text`, `search`,
+  `retrieve`, `delete`) that reuses `generate_embedding()` — the embedding logic is **not** duplicated.
+  `build_vector_store()` assembles it from shared dependencies.
+- Wired lifecycle in `app/clients.py` (`create_qdrant_client`, `get_qdrant_client`) and `app/main.py`
+  (Qdrant client on `app.state`, **best-effort** collection bootstrap, `QdrantError`→503 and
+  `OllamaError`→503 exception handlers, `vector` router registered). Qdrant being down does not stop startup.
+- Added the thin HTTP layer `app/routers/vector.py`: `POST /vector/points` (201), `POST /vector/search`,
+  `GET /vector/points/{id}` (404 if absent), `DELETE /vector/points/{id}`; Pydantic request/response models.
+- Extended `Settings` (`app/config.py`): `qdrant_url` (now `http://localhost:6333`), `qdrant_collection`
+  (`agentforge_chunks`), `qdrant_timeout_seconds`.
+- Tests: `test_qdrant_unit.py`, `test_vector_store.py`, `test_vector_api.py` (mock transport, no live
+  services) and `test_qdrant_live.py` (live round-trip on a dedicated `agentforge_itest` collection,
+  skips when services are absent).
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, plus this
+  work-log entry and the continuity files; created `docs/TASK_008_REPORT.md`.
+
+**Files created:** `services/api/app/services/qdrant.py`, `services/api/app/services/vector_store.py`,
+`services/api/app/routers/vector.py`, `services/api/tests/test_qdrant_unit.py`,
+`services/api/tests/test_vector_store.py`, `services/api/tests/test_vector_api.py`,
+`services/api/tests/test_qdrant_live.py`, `docs/TASK_008_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/clients.py`, `services/api/app/main.py`,
+`README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `.env.example`,
+`services/api/.env.example`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`,
+`docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest -q -rs`; `ruff check app tests`; a lifespan startup smoke test with Qdrant
+down; `git status` (all in `services/api` / repository root).
+**Tests and results:** `pytest -q -rs` → **39 passed, 4 skipped** (3 live Ollama tests + the live Qdrant
+round-trip skipped because Docker/Qdrant and Ollama were not running). `ruff check app tests` →
+**All checks passed!** Startup smoke test → `STARTUP_OK` with a logged warning when Qdrant was unreachable.
+**Problems:** Docker Desktop could not be started on this machine (`dockerDesktopLinuxEngine` pipe missing;
+`Start-Process`/`docker desktop start` did not bring the daemon up), so the live Qdrant integration test was
+**skipped** — reported honestly, not fabricated. One ruff RUF100 error (unused `# noqa: E731`) was fixed by
+removing the stray comments.
+**Git commit:** none — explicitly out of scope (do not commit or push). Change set left uncommitted for review.
+
+---
+
+## Task 008A — Live Qdrant integration verification
+
+**Date:** 2026-12-27
+**Work completed:** Verified Task 008 end to end against the live stack (Docker Desktop, Qdrant, PostgreSQL,
+Redis, Ollama all up). **No code changes were needed** — the integration passed as written; only
+documentation (verification results) was updated.
+- Environment confirmed: `agentforge-qdrant` healthy (`/readyz` → `all shards are ready`), Postgres 15432
+  and Redis 6379 healthy, Ollama `0.34.4`, `nomic-embed-text:latest` + `qwen2.5:3b-instruct` installed.
+- Ran the full suite (live tests included); started the API and exercised the endpoints with real HTTP.
+
+**Commands executed (real results):**
+- `docker ps` → agentforge-qdrant/postgres/redis all `Up (healthy)`.
+- `pytest -q -rs` (in `services/api`) → **43 passed in 37.36s** (0 skipped — the 3 live Ollama tests and
+  the live Qdrant round-trip now ran).
+- `ruff check app tests` → **All checks passed!**
+- `uvicorn app.main:app --host 127.0.0.1 --port 8010` (port 8000 was occupied by an unrelated container);
+  startup logs: `Created Qdrant collection agentforge_chunks (768 dims, Cosine)`.
+- Live HTTP: `POST /vector/points` → 201 (two points); `POST /vector/search` → cat `0.68072724` rank 1,
+  space `0.41195068` rank 2; `GET /vector/points/{id}` → metadata payload; `DELETE` → `{"deleted":1}`;
+  `GET` after delete → 404; `/health` → 200; `/health/ready` → 200.
+- Qdrant inspection after cleanup: `agentforge_chunks` `status=green points_count=0 size=768 distance=Cosine`;
+  `agentforge_itest` absent (404).
+
+**Files created/modified:** `docs/TASK_008_REPORT.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`,
+`docs/AGENT_HANDOFF.md`, `docs/NEXT_TASK.md` (verification results). **No application code changed.**
+**Tests and results:** **43 passed, 0 skipped**; ruff clean; all requested live steps (embed, store, search,
+retrieve, delete, cleanup) verified; temporary test data cleaned up (production collection at 0 points,
+test collection removed).
+**Problems:** none with the integration. Host port 8000 was already taken by an unrelated local container
+(`sentinel-incident-investigator`), so the API was bound to `127.0.0.1:8010` for the HTTP checks — a
+deviation from the default port only, no code impact.
+**Git commit:** none — explicitly out of scope (do not commit or push).
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

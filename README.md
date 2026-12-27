@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 1 — Foundation.** Monorepo scaffolded, infrastructure containers running, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. See `docs/PHASE_1_REPORT.md` for details and `docs/ROADMAP.md` for the full plan.
+**Phase 2 — Ingestion (just started).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -39,10 +39,14 @@ AgentForge/
 ├── services/
 │   └── api/               # FastAPI backend (Python 3.12)
 │       ├── app/
-│       │   ├── main.py        # App factory, CORS, routers
+│       │   ├── main.py        # App factory, CORS, routers, lifespan
 │       │   ├── config.py      # Pydantic Settings (env-driven)
-│       │   ├── routers/health.py
-│       │   └── services/ollama.py  # Direct Ollama HTTP integration
+│       │   ├── clients.py     # Shared httpx + Qdrant client lifecycle + deps
+│       │   ├── routers/health.py   # /health, /health/ready
+│       │   ├── routers/vector.py   # /vector/* (upsert, search, retrieve, delete)
+│       │   ├── services/ollama.py       # Direct Ollama HTTP integration
+│       │   ├── services/qdrant.py       # Thin Qdrant REST client
+│       │   └── services/vector_store.py # Embed (Ollama) + store/search (Qdrant)
 │       └── tests/
 ├── infra/
 │   ├── docker-compose.yml    # Qdrant + Postgres + Redis
@@ -90,7 +94,17 @@ copy .env.example .env    # optional; defaults work out of the box
 uvicorn app.main:app --reload --port 8000
 ```
 
-Endpoints: `GET /health`, `GET /health/ready`.
+Health endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama only).
+
+Vector endpoints (Task 008; require Qdrant running — see below):
+
+- `POST /vector/points` — embed and store a text chunk (`text`, optional `metadata`, optional `point_id`); returns `{"point_id": ...}`.
+- `POST /vector/search` — semantic search (`query`, optional `limit`); returns ranked hits with payloads.
+- `GET /vector/points/{point_id}` — fetch a stored point's metadata.
+- `DELETE /vector/points/{point_id}` — delete a stored point.
+
+The Qdrant collection (`QDRANT_COLLECTION`, default `agentforge_chunks`) is created idempotently at
+startup (768 dims, Cosine). If Qdrant is down the API still starts; vector endpoints then return 503.
 
 ### 4. Frontend (Next.js)
 
@@ -108,7 +122,8 @@ Open <http://localhost:3000>. The header shows live API status (polls `/health` 
 
 All variables are documented in `.env.example` (root) and `services/api/.env.example`. Key ones:
 
-- `OLLAMA_HOST`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBED_MODEL` — Ollama connection
+- `OLLAMA_HOST`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBED_MODEL`, `OLLAMA_EMBED_DIM` — Ollama connection + vector width
+- `QDRANT_URL`, `QDRANT_COLLECTION`, `QDRANT_TIMEOUT_SECONDS` — API → Qdrant
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
 - `NEXT_PUBLIC_API_URL` — frontend → backend URL
 - `POSTGRES_*`, `QDRANT_*`, `REDIS_*` — infrastructure ports/credentials
@@ -131,16 +146,23 @@ cd services\api
 .\.venv\Scripts\python -m ruff check app tests
 ```
 
-The suite has three groups: health-endpoint tests and Ollama **unit** tests (`test_ollama_unit.py`,
-`httpx.MockTransport`, no server needed) always run; the live Ollama integration tests in
-`test_ollama.py` run when Ollama is reachable **and** the configured chat/embedding model is pulled
-(otherwise they skip). With both approved models installed the full suite runs: **15 passed**.
+The suite runs in four groups. **Always run (no services needed):** health-endpoint tests, the Ollama
+**unit** tests (`test_ollama_unit.py`), the Qdrant client unit tests (`test_qdrant_unit.py`) and the
+vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`) — all backed by
+`httpx.MockTransport`. **Conditional:** the live Ollama integration tests (`test_ollama.py`) run when
+Ollama is reachable and the models are pulled, and the live vector round-trip (`test_qdrant_live.py`)
+additionally needs Qdrant reachable; otherwise they **skip** for that honest reason.
+
+Latest verified live run (Task 008A, Qdrant + Ollama up): **43 passed, 0 skipped** — the 3 live Ollama
+tests and the live Qdrant round-trip all ran. Earlier, with services down (Task 008): **39 passed,
+4 skipped** (those 4 live tests skipped for that honest reason).
 
 ## Troubleshooting
 
 - **`docker compose up` fails on port bind** — another process owns the port. Check with `Get-NetTCPConnection -LocalPort <port> -State Listen`. Windows also reserves ranges (`netsh interface ipv4 show excludedportrange protocol=tcp`); pick ports outside them.
 - **`/health/ready` returns 503** — Ollama not running. Start it (`ollama serve` or launch the app).
 - **Ollama 404 on chat/embed** — model not pulled yet: `ollama pull <model>`.
+- **Vector endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`.
 - **Slow responses** — expected with large models on GTX 1650. Use the recommended 3B chat model; see `docs/TECH_STACK.md`.
 - **Out of memory** — 16 GB is tight with everything running. Stop unused containers (`docker compose stop`) when not needed.
 

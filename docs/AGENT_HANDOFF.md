@@ -12,9 +12,10 @@ An open-source, local-first AI knowledge and research platform. It will ingest G
 documentation URLs and uploaded files, index them locally, and answer questions with RAG and
 autonomous AI agents. All inference runs locally via Ollama — no API keys, no cloud bills.
 
-**Current stage:** Phase 1 (foundation) complete, with Task 004 architectural corrections, Task 005
-model verification, Task 006 repository preparation, and Task 007 initial commit & push. Phase 2
-(ingestion) has not started.
+**Current stage:** Phase 1 (foundation) complete, plus Task 004 architectural corrections, Task 005
+model verification, Tasks 006/007/010 local-commit-and-push setup, and **Task 008 — the first Phase 2
+dependency (Qdrant vector storage)**, verified live by **Task 008A**. The ingestion pipeline itself
+(fetchers, chunking, jobs) has not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation) in free,
@@ -47,11 +48,15 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **15 passed, 0 skipped** (the two live Ollama integration tests now run).
-- **Initial commit is done and pushed.** Branch `main` tracks `origin/main`; the foundation commit is
-  `9311346` (`chore: initialise AgentForge project foundation`). Remote
-  `https://github.com/groot34/agentforge` is public and no longer empty. The Task 007 doc updates are a
-  separate, uncommitted change set.
+- Backend tests: **43 passed, 0 skipped** (Task 008A, live stack up — the live Ollama tests and the live
+  Qdrant round-trip ran). When Ollama/Docker are down those 4 live tests **skip** for that honest reason.
+- **A Qdrant vector layer now exists** and is **verified live** (`app/services/qdrant.py`,
+  `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
+  lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
+  **no new dependency**. The collection `agentforge_chunks` (768 dims, Cosine) is created at startup.
+- **Initial and handover commits are pushed.** Branch `main` tracks `origin/main`; commits `9311346`
+  (foundation) and `81f5545` (handover docs) are on `https://github.com/groot34/agentforge` (public).
+  The Task 008 change set is **uncommitted** (the task forbade committing/pushing).
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -73,7 +78,9 @@ pip install -e .
 pip install pytest pytest-asyncio ruff
 uvicorn app.main:app --reload --port 8000
 ```
-Endpoints: `GET /health` (liveness) and `GET /health/ready` (readiness — Ollama only so far).
+Endpoints: `GET /health` (liveness), `GET /health/ready` (readiness — Ollama only so far), and the
+Task 008 vector API: `POST /vector/points`, `POST /vector/search`, `GET /vector/points/{id}`,
+`DELETE /vector/points/{id}` (require Qdrant running).
 
 **Frontend:**
 ```powershell
@@ -89,7 +96,7 @@ npm run dev            # http://localhost:3000
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # expect: 15 passed
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 43 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -97,16 +104,17 @@ cd apps\web
 npm run lint
 npx tsc --noEmit
 ```
-Ollama **unit** tests (`tests/test_ollama_unit.py`) use `httpx.MockTransport` and always run. The live
-integration tests (`tests/test_ollama.py`) run because the approved models are installed; they skip
-only if Ollama is down or a model is removed.
+The **unit** tests (`test_ollama_unit.py`, `test_qdrant_unit.py`, `test_vector_store.py`,
+`test_vector_api.py`) use `httpx.MockTransport` and always run. The live integration tests
+(`test_ollama.py`, `test_qdrant_live.py`) run when Ollama (and, for the Qdrant one, Qdrant) is up and the
+approved models are installed; they skip only for that reason.
 **Report exactly what ran — never claim untested functionality works.**
 
 ## 7. What must not be changed
 
 - Do not download models or run `qwen3:14b` without explicit approval.
 - Do not introduce LangChain/LangGraph yet.
-- Do not start Phase 2 or add new infrastructure.
+- Do not expand Phase 2 beyond the approved task, and do not add new infrastructure.
 - Do not add unnecessary dependencies or any paid service.
 - Do not downgrade Next.js.
 - Do not delete existing documentation.
@@ -115,10 +123,10 @@ only if Ollama is down or a model is removed.
 
 ## 8. The currently approved task
 
-See `docs/NEXT_TASK.md`. Tasks 005 (model verification), 006 (GitHub baseline & repository
-preparation) and 007 (initial commit & push) are **complete** — the foundation commit `9311346` is on
-`origin/main`. The next task (Task 008 — Qdrant integration & minimal embed-search vertical slice) is
-**proposed and awaiting owner approval**. Do not begin Phase 2 work, commit, or push until it is approved.
+Task 008 (Qdrant integration & minimal embed-search vertical slice) is **complete and verified live**
+(Task 008A). See `docs/NEXT_TASK.md` for the next proposed task (Task 009 — text chunking & document
+ingestion endpoint), which is **proposed and awaiting owner approval**. Do not begin it, commit, or push
+until it is approved.
 
 ## 9. How to update documentation after you finish
 
