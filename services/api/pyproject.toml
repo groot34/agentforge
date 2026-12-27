@@ -9,6 +9,9 @@ dependencies = [
     "httpx>=0.27,<1.0",
     "pydantic>=2.7,<3.0",
     "pydantic-settings>=2.3,<3.0",
+    # Multipart/form-data parsing, required by FastAPI/Starlette for file uploads
+    # (Task 011). Approved and recorded in docs/DECISIONS.md.
+    "python-multipart>=0.0.9,<1.0",
 ]
 
 [dependency-groups]

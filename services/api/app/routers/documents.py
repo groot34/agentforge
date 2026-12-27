@@ -8,14 +8,16 @@ the application-level handlers in ``app.main``; invalid input is a 422.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.clients import get_http_client, get_qdrant_client
 from app.services.ingestion import IngestionService, build_ingestion_service
+from app.services.uploads import extract_text, read_bounded
 from app.services.vector_store import build_vector_store
 
 logger = logging.getLogger(__name__)
@@ -84,3 +86,56 @@ async def delete_document(
     """Delete every stored chunk belonging to ``document_id``."""
     deleted = await service.delete_document(document_id)
     return DeleteDocumentResponse(document_id=document_id, deleted=deleted)
+
+
+def _build_metadata(
+    raw: str | None, *, filename: str | None
+) -> dict[str, Any]:
+    """Merge caller metadata (a JSON object string) with basic file provenance."""
+    metadata: dict[str, Any] = {}
+    if raw is not None and raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=422, detail=f"metadata must be valid JSON: {exc}"
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise HTTPException(status_code=422, detail="metadata must be a JSON object")
+        metadata.update(parsed)
+    if filename:
+        metadata["filename"] = filename
+    return metadata
+
+
+@router.post("/upload", response_model=IngestResponse, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    service: ServiceDep,
+    file: Annotated[UploadFile, File(description="A text-like file (txt/markdown/csv).")],
+    document_id: Annotated[str | None, Form(description="Optional document id.")] = None,
+    metadata: Annotated[
+        str | None, Form(description="Optional JSON object of metadata.")
+    ] = None,
+) -> IngestResponse:
+    """Validate, decode and ingest an uploaded text-like file.
+
+    The body is read in **bounded chunks** (``read_bounded``) so an oversized
+    upload is rejected with 413 as soon as the limit is exceeded, without buffering
+    the whole file in memory. The upload policy (size + MIME allowlist) is enforced
+    before any embedding, so a rejected file never reaches Qdrant. Oversize → 413,
+    disallowed/missing type → 415, empty/undecodable → 422.
+    """
+    data = await read_bounded(file, max_bytes=service.settings.upload_max_bytes)
+    text = extract_text(
+        data=data, content_type=file.content_type, settings=service.settings
+    )
+    result = await service.ingest(
+        text=text,
+        document_id=document_id,
+        metadata=_build_metadata(metadata, filename=file.filename),
+    )
+    return IngestResponse(
+        document_id=result.document_id,
+        chunks=result.chunks,
+        point_ids=result.point_ids,
+    )

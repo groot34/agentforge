@@ -54,6 +54,26 @@ class Settings(BaseSettings):
             raise ValueError("chunk_overlap must be smaller than chunk_size")
         return self
 
+    # Uploaded-file ingestion (Phase 2, Task 011). Uploads are validated against
+    # these limits before any text is decoded: oversize bodies are rejected and
+    # only text-like MIME types are accepted (binary formats such as PDF/DOCX
+    # need a parser dependency and separate approval). Fail closed.
+    upload_max_bytes: int = Field(default=2_000_000, gt=0)
+    upload_allowed_mime: str = "text/plain,text/markdown,text/csv"
+
+    @model_validator(mode="after")
+    def _validate_upload_policy(self) -> "Settings":
+        if not self.upload_allowed_mime_list:
+            raise ValueError("upload_allowed_mime must list at least one MIME type")
+        return self
+
+    @property
+    def upload_allowed_mime_list(self) -> frozenset[str]:
+        """Normalised allowlist of accepted upload MIME types."""
+        return frozenset(
+            m.strip().lower() for m in self.upload_allowed_mime.split(",") if m.strip()
+        )
+
     # Retrieval-Augmented Generation (Task 010). `rag_top_k` chunk neighbours are
     # retrieved per question and the chat model answers at `rag_temperature`.
     rag_top_k: int = Field(default=4, ge=1, le=20)

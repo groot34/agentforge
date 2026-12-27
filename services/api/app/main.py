@@ -13,6 +13,7 @@ from app.config import get_settings
 from app.routers import chat, documents, health, vector
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantClient, QdrantError
+from app.services.uploads import UploadError
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +91,10 @@ def create_app() -> FastAPI:
     @app.exception_handler(OllamaError)
     async def _ollama_error_handler(_: Request, exc: OllamaError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.exception_handler(UploadError)
+    async def _upload_error_handler(_: Request, exc: UploadError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
 
     app.include_router(health.router)
     app.include_router(vector.router)
