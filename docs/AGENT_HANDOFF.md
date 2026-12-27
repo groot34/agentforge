@@ -43,7 +43,10 @@ page — implemented, checked the same way, and **verified live** against the AP
 and a configurable relevance floor `Settings.rag_min_score`, default `0.3`, applied by
 `RetrievalService._apply_relevance_floor` so weak/noise hits no longer ground answers and the honest
 insufficient-context reply is reachable — **implemented, validated (335 passed / 0 skipped + Ruff clean),
-reviewed, committed and pushed** as `7bf8395` + `3062d4a`).
+reviewed, committed and pushed** as `7bf8395` + `3062d4a`) and **Task 019** (PostgreSQL metadata layer —
+audit + foundation: an optional async engine/session lifecycle, the `documents`/`ingestion_jobs` models, a
+transactional `MetadataStore` repository and an optional Postgres readiness check; the store is **not yet
+wired into ingestion** — **implemented and tested but NOT committed**, awaiting owner review).
 Multi-page crawling and async ingestion for raw text/uploaded files have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
@@ -80,7 +83,9 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
 - Backend tests: **335 passed, 0 skipped** (Task 018, live stack up — the live Ollama tests, the live
   Qdrant round-trip, the live document-ingestion round-trip, the live RAG round-trip, the live upload
   round-trip and the live GitHub round-trip all ran). When Ollama/Docker are down the live tests **skip**
-  for that honest reason.
+  for that honest reason. With **Task 019** the suite is **346 passed, 8 skipped** when no test DSN is set
+  (the 8 skips are the live-Postgres repository tests, skipped because `AGENTFORGE_TEST_DATABASE_URL` is
+  unset), or **354 passed, 0 skipped** when that DSN is set and the `agentforge-postgres` container is up.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
   `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
   lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
@@ -160,6 +165,19 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   is a separate process** (`python -m arq app.worker.WorkerSettings` in `services/api`) — start it next to
   the API; a queued job does not run without it. `REDIS_URL` must be `redis://127.0.0.1:6379/0` (not
   `localhost`) on Windows.
+- **A PostgreSQL metadata foundation exists** but is **not yet wired into ingestion** (Task 019 —
+  **implemented and tested, but NOT committed**): `app/db.py` (optional async engine/session lifecycle —
+  `create_db_engine`, `create_session_factory`, `get_db_engine`, `get_session_factory`, `init_models`,
+  `ping_database`, `DatabaseError`), `app/models.py` (`Base`, `Document`, `IngestionJob` — **no
+  embeddings**; Qdrant remains the vector store), `app/services/metadata.py` (the transactional
+  `MetadataStore` repository) and the create/bootstrap/dispose wiring in `app/main.py`. Postgres is
+  **optional/opt-in**: with `DATABASE_URL` unset there is no engine, `GET /health/ready` reports no
+  `postgres` key (so its shape is unchanged), and behaviour is identical to before. When `DATABASE_URL`
+  is set **and** reachable at startup, the schema (`documents`, `ingestion_jobs`) is created additively and
+  idempotently (`Base.metadata.create_all` — never destructive) and `/health/ready` adds a `postgres`
+  check. Added dependencies: **`sqlalchemy[asyncio]`** and **`asyncpg`** (see `docs/DECISIONS.md`).
+  `app/services/metadata.py` is **not called by any ingestion path yet**; wiring it in (+ an optional
+  Qdrant backfill) is the proposed Task 020.
 - **A frontend ingestion UI and a Search / Ask surface exist** (Task 016 — committed and pushed as
   `898263b` + `603b0f9`; Task 017 — implemented, checked and **verified live**, but **not** committed):
   `apps/web/lib/api.ts` is the single typed backend client (base URL from `NEXT_PUBLIC_API_URL`, error
@@ -179,17 +197,22 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   search/ask commits are on `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`,
   `e271845`, `03ad032`, `7f44cab`, `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`,
   `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b`, `ae9af7c`,
-  `2818088`, `7bf8395` and `3062d4a` are on `https://github.com/groot34/agentforge` (public); local `main`
-  is **in sync** with `origin/main` (remote HEAD `3062d4a`). **Tasks 017 and 018 are committed and pushed**;
-  the tree is clean (apart from this publication-state docs commit).
+  `2818088`, `7bf8395`, `3062d4a` and `554c9f9` are on `https://github.com/groot34/agentforge` (public);
+  local `main` is **in sync** with `origin/main` (remote HEAD `554c9f9`). **Tasks 017 and 018 are committed
+  and pushed.** **Task 019 is implemented and tested but NOT committed** — its changes are uncommitted in
+  the working tree (awaiting owner review); nothing has been staged, committed or pushed.
 - **Tasks 009–018 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
   `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`, plus the Task 015
   publication-state commit `0e11be9`, the Task 016 feature/docs commits `898263b`+`603b0f9`, the Task 017
-  feature/docs commits `bd2467b`+`ae9af7c`, the Task 017 publication-state docs commit `2818088`, and the
-  Task 018 feature/docs commits `7bf8395`+`3062d4a`).
+  feature/docs commits `bd2467b`+`ae9af7c`, the Task 017 publication-state docs commit `2818088`, the
+  Task 018 feature/docs commits `7bf8395`+`3062d4a`, and the Task 018 publication-state docs commit
+  `554c9f9`).
   **Task 015 is complete, reviewed, verified live and published. Tasks 016, 017 and 018 are committed and pushed.**
   **Task 018** (relevance floor + deterministic retrieval-quality evaluation) is **implemented, validated
   (335 passed, 0 skipped; Ruff clean), reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs).
+  **Task 019** (PostgreSQL metadata layer — audit + foundation) is **implemented and tested**
+  (346 passed / 8 skipped with no test DSN; 354 passed / 0 skipped with the live Postgres DSN; Ruff clean;
+  live Postgres 16.14 verified) but **NOT committed**.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -246,7 +269,7 @@ be running for `/health/ready`; readiness is 503 if either is unavailable.
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 335 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 335 passed, 0 skipped (346/8 without a Postgres DSN)
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -258,10 +281,11 @@ The **unit** tests (`test_health.py`, `test_ollama_unit.py`, `test_qdrant_unit.p
 `test_vector_api.py`, `test_chunking.py`, `test_ingestion.py`, `test_uploads.py`, `test_url_fetch.py`,
 `test_github_fetch.py`, `test_documents_api.py`, `test_documents_url_api.py`, `test_documents_github_api.py`,
 `test_jobs_api.py`, `test_worker.py`, `test_retrieval.py`, `test_retrieval_quality.py`, `test_rag.py`,
-`test_chat_api.py`) use
+`test_chat_api.py`, `test_metadata.py`) use
 `httpx.MockTransport` (the URL and GitHub tests
 also mock DNS; the job tests mock Redis/ARQ; the retrieval-quality evaluation fakes only the vector store
-and the chat HTTP call) and always run. The
+and the chat HTTP call; `test_metadata.py` always runs its schema unit tests and **skips** its
+live-Postgres repository tests unless `AGENTFORGE_TEST_DATABASE_URL` is set) and always run. The
 live integration tests (`test_ollama.py`, `test_qdrant_live.py`, `test_ingestion_live.py`,
 `test_upload_live.py`, `test_rag_live.py`, `test_github_live.py`) run when Ollama (and, for the
 Qdrant/ingestion/upload/RAG/GitHub ones, Qdrant) is up and the approved models are installed; they skip
@@ -281,12 +305,20 @@ only for that reason.
 
 ## 8. The currently approved task
 
-**No task is currently approved to execute.** **Task 018** (RAG retrieval quality audit: a deterministic
+**No task is currently approved to execute.** **Task 019** (PostgreSQL metadata layer — audit +
+foundation: `app/db.py`, `app/models.py` with `documents`/`ingestion_jobs`, the transactional
+`MetadataStore` in `app/services/metadata.py`, the lifespan wiring, an optional `postgres` readiness check,
+`services/api/tests/test_metadata.py` + readiness tests, and the `sqlalchemy[asyncio]`+`asyncpg`
+dependencies) is **implemented and tested** (backend `pytest` **346 passed, 8 skipped** with no test DSN /
+**354 passed, 0 skipped** with the live Postgres DSN; Ruff `All checks passed!`; live Postgres 16.14
+verified) but **NOT committed** — the metadata store is **not yet wired into ingestion** and there is **no
+backfill**; both are the proposed Task 020 (see `docs/NEXT_TASK.md`). **Task 018** (RAG retrieval quality
+audit: a deterministic
 evaluation `services/api/tests/test_retrieval_quality.py`, a configurable relevance floor
 `Settings.rag_min_score` default `0.3` applied by `RetrievalService._apply_relevance_floor`, three
 regression tests in `services/api/tests/test_retrieval.py`, and a `README`/`DECISIONS`/docs update) is
 **implemented, validated** (backend `pytest` **335 passed, 0 skipped** live; Ruff `All checks passed!`),
-reviewed and **committed and pushed** (`7bf8395` feature + `3062d4a` docs; remote HEAD `3062d4a`). **Task 017** (Search / Ask UI: the
+reviewed and **committed and pushed** (`7bf8395` feature + `3062d4a` docs; remote HEAD `554c9f9`). **Task 017** (Search / Ask UI: the
 `ask()` call in the typed
 client `apps/web/lib/api.ts`, the surface `apps/web/components/ask-form.tsx` and the composition in
 `apps/web/app/page.tsx`) is **implemented, checked** (`npm run lint` + `npx tsc --noEmit` clean, `npm run
@@ -318,9 +350,11 @@ verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`).
 an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 (file-upload ingestion, incl.
 the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
 `7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
-and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (candidates for Task 019), which are
-**proposed and awaiting owner approval**. Task 018 is implemented, validated, reviewed and **published**
-(`7bf8395` + `3062d4a`). Do not begin a new task, commit, or push until the owner
+and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 020: wire the Postgres metadata
+store into ingestion + optional Qdrant backfill), which is **proposed and awaiting owner approval**. Task
+018 is implemented, validated, reviewed and **published**
+(`7bf8395` + `3062d4a`). Task 019 is implemented and tested but **not committed**. Do not begin a new task,
+commit, or push until the owner
 approves.
 
 ## 9. How to update documentation after you finish

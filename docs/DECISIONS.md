@@ -612,3 +612,39 @@ descending-score order and `build_prompt` preserves it, so the most relevant pas
 **Remaining limitation (recorded).** The default `0.3` is a heuristic, not a calibrated per-corpus
 threshold; retrieval is still dense-only (no hybrid keyword leg) and non-reranked, and a genuinely
 relevant chunk scoring just below the floor would be dropped. See `docs/TASK_018_REPORT.md`.
+
+## 2026-12-27 — SQLAlchemy 2.0 async ORM + asyncpg for the PostgreSQL metadata store — Task 019
+
+**Context.** The `2026-12-14 — PostgreSQL for relational metadata` decision chose PostgreSQL 16 for
+relational metadata, but no client existed: document metadata lived only in Qdrant payloads and job
+state only in Redis (volatile). Task 019 adds the first PostgreSQL metadata foundation, which requires
+a database dependency. `AGENTS.md` §9 makes any new dependency require explicit justification here.
+The backend is fully async (FastAPI + `httpx.AsyncClient`), so a synchronous driver would block the
+event loop or force a thread offload.
+
+**Decision.** Add **SQLAlchemy 2.0's async ORM** (`sqlalchemy[asyncio]>=2.0,<3.0`, installed 2.1.10)
+over the **`asyncpg`** driver (`asyncpg>=0.29,<1.0`, installed 0.32.0) as the PostgreSQL metadata
+layer. The DSN uses SQLAlchemy's async dialect (`postgresql+asyncpg://`). The layer is **optional and
+opt-in**: it is active only when `Settings.database_url` is set; without it no engine is created and
+the API is unchanged. The schema is bootstrapped **additively** with `Base.metadata.create_all`
+(creates missing tables only, never drops/alters). **Alembic is deliberately not added yet** (see
+below). Qdrant remains the vector store; no embeddings are stored in PostgreSQL.
+
+**Rationale.** `asyncpg` is the fastest maintained async PostgreSQL driver for Python and matches the
+project's async model without a thread offload. SQLAlchemy 2.0's typed declarative `Mapped[...]`
+models, `async_sessionmaker` and `CheckConstraint`/`Index` give a small, readable schema and a
+session/transaction unit-of-work that several following tasks can extend, while keeping the metadata
+repository thin. A raw-`asyncpg`-only approach was rejected: it would hand-roll SQL, sessions and
+migrations and re-implement what the ORM provides cheaply. The ORM and driver are the standard,
+free, local-first choice and add no cloud dependency. `create_all` was chosen over Alembic for this
+first task because the schema is brand-new: it is idempotent and non-destructive, so it is safe to run
+on every startup, and it does not assume an empty database (an installation that already has data only
+gains the two missing tables). Alembic — and its extra dependency — is deferred until a schema change
+must be applied to an already-populated database, which is the point at which a real migration tool
+becomes necessary; that trigger is recorded here and in `docs/TASK_019_REPORT.md`.
+
+**Compatibility guarantees.** With `database_url` unset (the default) there is no engine, readiness
+reports no `postgres` key, and synchronous ingestion, asynchronous ingestion and the frontend API are
+unchanged. The metadata repository is **not yet wired into any request or worker** — Task 019 delivers
+a tested foundation only; wiring ingestion to write metadata and backfilling existing Qdrant documents
+are the documented next steps.

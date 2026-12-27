@@ -1195,4 +1195,65 @@ awaiting approval. Historical records of other tasks were not rewritten.
 
 ---
 
+## Task 019 — PostgreSQL metadata layer: audit + foundation
+
+**Date:** 2026-12-27
+**Work completed:** Audited the data architecture and built the **foundation** of a reliable PostgreSQL
+metadata layer, without disturbing the existing Qdrant vector architecture or the live ingestion/retrieval
+path.
+
+*Audit findings.* PostgreSQL 16 is already declared in `infra/docker-compose.yml`
+(`agentforge-postgres`, healthy at `127.0.0.1:15432`, server version **16.14**) but was **entirely
+unused**: there were **no** database dependencies and `Settings.database_url` was declared but never read.
+Document metadata lived **only** in Qdrant payloads (`DOCUMENT_ID_KEY = "document_id"`), job state lived
+**only** in Redis (ARQ, volatile — jobs expire after `keep_result`, so a polled job 404s once expired),
+document ids are either a UUID or a deterministic GitHub `<prefix>:<owner>/<repo>:<path>`, chunk ids are
+Qdrant point ids minted at upsert time, replacement is delete-then-reingest per document and deletion is
+Qdrant-only. There were **no** cross-store transactions: each store's operation is individually atomic and
+best-effort rollback exists inside a single ingestion, but Qdrant + Redis + (future) Postgres are not
+coordinated.
+
+*Design.* A **minimal additive relational schema** — `documents` (`id` = the Qdrant `document_id`,
+`source_type`, `source_uri`, `status`, `chunk_count`, `ingestion_job_id` FK, `created_at`/`updated_at`)
+and `ingestion_jobs` (`id` = the ARQ job id, `function`, `status`, `source_type`, `source_uri`, `error`,
+timestamps) — with `CHECK` constraints on the status enums, a `CHECK chunk_count >= 0`, an
+`ON DELETE SET NULL` FK and six indexes. **No embeddings** are stored in Postgres; Qdrant remains the
+vector store. Postgres is **optional/opt-in** (`database_url` unset ⇒ no engine, no readiness key),
+schema creation is **additive and idempotent** (`Base.metadata.create_all`), and status is a string +
+`CHECK` (not a PG `ENUM`) for portability.
+
+*Implementation.* Added `app/db.py` (async engine/session lifecycle: `create_db_engine`,
+`create_session_factory`, `get_db_engine`, `get_session_factory`, `init_models`, `ping_database`,
+`DatabaseError`), `app/models.py` (`Base`, `Document`, `IngestionJob`), `app/services/metadata.py` (the
+transactional `MetadataStore` repository + `build_metadata_store`), the lifespan create/bootstrap/dispose
+wiring in `app/main.py`, and an **optional** `postgres` readiness check in `app/routers/health.py`. Added
+`database_url` + `db_connect_timeout_seconds` handling in `app/config.py` and the two justified
+dependencies (`sqlalchemy[asyncio]>=2.0,<3.0`, `asyncpg>=0.29,<1.0`). The metadata store is **deliberately
+not called by ingestion yet**; wiring it in (+ optional Qdrant backfill) is the proposed Task 020.
+**Files added:** `services/api/app/db.py`, `services/api/app/models.py`,
+`services/api/app/services/metadata.py`, `services/api/tests/test_metadata.py`,
+`docs/TASK_019_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/routers/health.py`, `services/api/pyproject.toml`,
+`services/api/tests/test_health.py`, `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`,
+`docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`, `docs/ARCHITECTURE.md`, `docs/WORK_LOG.md`, `README.md`.
+**Commands executed:** `.\.venv\Scripts\python.exe -m pytest -q -rs` (no test DSN);
+`$env:AGENTFORGE_TEST_DATABASE_URL=...; .\.venv\Scripts\python.exe -m pytest -q -rs` (live Postgres DSN);
+`.\.venv\Scripts\ruff.exe check app tests`; a temporary schema-introspection script against the live
+`agentforge-postgres` container (deleted afterwards); `git status --short`, `git diff --check`,
+`git diff --stat`.
+**Tests and results:** with **no** test DSN — **346 passed, 8 skipped** (the 8 skips are the live-Postgres
+repository tests, skipped for the real reason that `AGENTFORGE_TEST_DATABASE_URL` is unset); with the
+**live** DSN (`postgresql+asyncpg://agentforge:…@127.0.0.1:15432/agentforge`) — **354 passed, 0 skipped**;
+`ruff check app tests` — **All checks passed!**. Live Postgres **16.14** connectivity, the created schema
+(both tables, every column, the three `CHECK` constraints, the `ON DELETE SET NULL` FK, six indexes), CRUD
+and transaction/rollback were verified directly against the container (not mocked).
+**Problems:** two Ruff findings (UP037 quoted annotations, PYI034 `__aenter__` return type) — fixed; an
+inline `python -c` schema-introspection one-liner was mis-parsed by PowerShell — replaced with a temporary
+`.py` script. No behavioural or data-loss issues.
+**Git commit:** **none** — Task 019 is implemented and tested but **not** staged, committed or pushed
+(awaiting owner review), per the task's Step 8 instruction.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

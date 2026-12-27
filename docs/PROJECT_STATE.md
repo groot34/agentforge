@@ -1,15 +1,17 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 018 **RAG retrieval quality audit** — audited the retrieval pipeline,
-built a deterministic evaluation (`services/api/tests/test_retrieval_quality.py`) and fixed the one
-genuine defect it found: retrieval had **no relevance gate**, so an unrelated question could be answered
-from weak noise while still emitting citations. Added a configurable, conservative relevance floor
-(`Settings.rag_min_score`, default `0.3`; `0.0` disables) applied in `RetrievalService`, which also makes
-the honest insufficient-context reply genuinely reachable. Backend `pytest` **335 passed, 0 skipped**
-(live); Ruff clean. Task 018 is **implemented, evaluated, reviewed, committed and pushed**
-(`7bf8395` feature + `3062d4a` docs). Local `main` and `origin/main` are **in sync** at `3062d4a` and the
-working tree was **clean** after publication.)
+**Last updated:** 2026-12-27 (Task 019 **PostgreSQL metadata layer — audit + foundation** — audited the
+data architecture (Postgres was unused; document metadata lived only in Qdrant payloads, job state only
+in Redis), designed a minimal relational schema and implemented a tested **foundation**: an async
+engine/session lifecycle (`app/db.py`), the `documents` + `ingestion_jobs` models (`app/models.py`), a
+transactional `MetadataStore` (`app/services/metadata.py`), an **optional** Postgres readiness check, and
+tests. Two dependencies added (`sqlalchemy[asyncio]` 2.1.10 + `asyncpg` 0.32.0), justified in
+`DECISIONS.md`. Backend `pytest` **346 passed, 8 skipped** (no test DSN) / **354 passed, 0 skipped**
+(with the live Postgres DSN); Ruff clean. Live Postgres **16.14** connectivity, schema, CRUD and
+transaction/rollback verified. Task 019 is **implemented and tested but NOT committed** (awaiting
+review); the metadata store is **not yet wired into ingestion**. Task 018 is committed and pushed at
+`554c9f9`.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -72,7 +74,19 @@ effectively unreachable for a populated collection. The fix is a small, configur
 **relevance floor** (`Settings.rag_min_score`, default `0.3`, `0.0` disables) applied in
 `RetrievalService` — no new dependency, no reranking model, no API-contract change — which also makes the
 insufficient-context reply reachable. A deterministic evaluation (`services/api/tests/test_retrieval_quality.py`)
-and regression tests were added; the retrieval architecture was **not** rewritten.
+and regression tests were added; the retrieval architecture was **not** rewritten. **Task 019** audits the
+data architecture and introduces the first PostgreSQL metadata foundation. The audit found Postgres 16
+already running in Compose but **entirely unused** (no client, no schema, `Settings.database_url` unread);
+document metadata lived **only** in Qdrant payloads (`document_id` grouping key) and job state **only** in
+Redis (volatile, expiring). Task 019 adds a minimal, additive relational schema (`documents`,
+`ingestion_jobs`), an async SQLAlchemy 2.0 + asyncpg engine/session lifecycle wired into the lifespan
+(`app/db.py`), the models (`app/models.py`) and a transactional `MetadataStore` (`app/services/metadata.py`),
+plus an **optional** Postgres readiness check (reported only when a DSN is configured). The layer is
+**opt-in and best-effort** — without `DATABASE_URL` nothing changes, and an unreachable database never stops
+startup. Qdrant remains the vector store; **no embeddings are stored in Postgres**. To keep the task safely
+scoped, the store is **not yet wired into any request or worker** (a tested foundation only) and Alembic was
+not adopted; both are recorded as the next step. Two dependencies were added (`sqlalchemy[asyncio]`,
+`asyncpg`), justified in `docs/DECISIONS.md`.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -95,6 +109,10 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | `GET /health` (liveness; never contacts a dependency) | Implemented, Tested |
 | Backend | `GET /health/ready` (readiness; probes Ollama **and** Qdrant, per-dependency status, 503 if either down) | Implemented, Tested (unit mocked) + **Verified live** (Task 014) |
 | Backend | `GET /health/ready` also probes **Redis** (the background job broker) with a bounded timeout and per-dependency status | Implemented, Tested (unit mocked) + **Verified live** (Task 015) |
+| Backend | PostgreSQL engine/session lifecycle (`app/db.py`): optional async SQLAlchemy 2.0 + asyncpg engine, session factory, additive `init_models`, `ping_database`; wired into the lifespan (best-effort) | Implemented, Tested (unit) + **Verified live** (Task 019 — real Postgres 16.14) |
+| Backend | Metadata models (`app/models.py`): `documents` + `ingestion_jobs` with CHECK constraints, indexes, a `SET NULL` FK; **no embeddings** | Implemented, Tested (unit) + **Verified live** (Task 019 — schema introspected live) |
+| Backend | Metadata repository (`app/services/metadata.py`): transactional `MetadataStore` (upsert/get/list/count/delete documents; upsert/status/get jobs) | Implemented, Tested (unit) + **Verified live** (Task 019 CRUD + rollback vs real Postgres). **Not yet wired into ingestion** |
+| Backend | `GET /health/ready` optional Postgres check (reachability via `SELECT 1`; reported **only** when `database_url` is configured, otherwise no key) | Implemented, Tested (unit mocked) |
 | Backend | Qdrant REST client (`app/services/qdrant.py`) with lifecycle wiring | Implemented, **Verified live** (Task 008A unit + live round-trip) |
 | Backend | Vector store service (`app/services/vector_store.py`): embed + store/search | Implemented, **Verified live** (Task 008A) |
 | Backend | Vector API (`/vector/*`): upsert, search, retrieve, delete | Implemented, **Verified live** via real HTTP (Task 008A) |
@@ -194,6 +212,8 @@ AgentForge/
 | python-multipart | `>=0.0.9,<1.0` (added in Task 011 for `multipart/form-data` uploads) |
 | arq | `>=0.26,<1.0` (added in Task 015 for the Redis background job queue) |
 | redis | `>=5.0,<6.0` (added in Task 015; ARQ's own Redis transport dependency) |
+| SQLAlchemy | `>=2.0,<3.0` (added in Task 019; async ORM for the PostgreSQL metadata store — installed 2.1.10) |
+| asyncpg | `>=0.29,<1.0` (added in Task 019; async PostgreSQL driver — installed 0.32.0) |
 | Node.js / npm | 24.12.0 / 10.8.0 |
 | Next.js / React | 16.5.1 / 19.3.1 |
 | TypeScript / Tailwind CSS | 5.x / 4.3.3 |
@@ -222,6 +242,12 @@ dependencies — **`arq`** (the async background-job framework on Redis, already
 `AGENTS.md` §3) and **`redis`** (ARQ's own transport client, which ARQ requires) — explicitly approved by
 the owner and recorded in `docs/DECISIONS.md`. No Celery/RQ/Dramatiq, no scheduler, no monitoring
 dependency, and no new infrastructure: the worker reuses the existing Redis container.
+Task 019 added **two** dependencies — **`sqlalchemy[asyncio]>=2.0,<3.0`** (installed **2.1.10**; SQLAlchemy
+2.0's async ORM) and **`asyncpg>=0.29,<1.0`** (installed **0.32.0**; the async PostgreSQL driver, which
+pulls `greenlet` 3.5.6) — justified in `docs/DECISIONS.md`. They back the PostgreSQL metadata store; Qdrant
+remains the vector store and **no embeddings are written to PostgreSQL**. Alembic was deliberately **not**
+added (the schema is bootstrapped additively with `create_all`; a migration tool is deferred until the
+schema must change on a populated database).
 
 ## 5. Model installation status
 
@@ -240,9 +266,14 @@ Docker Compose (`infra/docker-compose.yml`), all bound to `127.0.0.1`:
 
 | Service | Host port | Observed |
 |---|---|---|
-| `agentforge-postgres` | **15432** → 5432 | healthy (confirmed Task 008A) |
+| `agentforge-postgres` | **15432** → 5432 | healthy (confirmed Task 008A; server version **16.14** verified live in Task 019) — now the durable metadata store (Task 019) |
 | `agentforge-qdrant` | 6333 (HTTP), 6334 (gRPC) | healthy — `/readyz` → `all shards are ready` (Task 008A) |
 | `agentforge-redis` | 6379 | healthy (confirmed Task 008A) — now backs the ARQ job queue (Task 015) |
+
+PostgreSQL became the metadata **store** in Task 019: with `DATABASE_URL` set the API creates an engine
+(SQLAlchemy 2.0 + asyncpg), bootstraps the `documents` + `ingestion_jobs` schema additively and exposes an
+optional readiness check. It stays **optional** — without `DATABASE_URL` no engine is created and nothing
+changes. The store is **not yet written to at runtime** (the foundation is not wired into ingestion).
 
 Redis is bound to IPv4 `127.0.0.1:6379` only; because Windows resolves `localhost` to `::1` first, the
 default `REDIS_URL` uses `127.0.0.1` (see `docs/DECISIONS.md`, Task 015). The ARQ **worker** is a separate
@@ -255,6 +286,31 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Backend — Task 019, 2026-12-27 (live PostgreSQL 16.14 container)
+
+`services/api`, commands run:
+
+```
+.\.venv\Scripts\python.exe -m pytest -q -rs                       ->  346 passed, 8 skipped
+$env:AGENTFORGE_TEST_DATABASE_URL="postgresql+asyncpg://…@127.0.0.1:15432/agentforge"
+.\.venv\Scripts\python.exe -m pytest -q -rs                       ->  354 passed, 0 skipped
+.\.venv\Scripts\ruff.exe check app tests                          ->  All checks passed!   (exit 0)
+```
+
+- **Without** a test DSN, the 8 metadata **integration** tests skip (skip reason only:
+  `AGENTFORGE_TEST_DATABASE_URL is not set`); the 7 schema **unit** tests and the 4 new health tests run
+  (346 passed). **With** the live Postgres DSN, all 354 run and pass — the integration tests create the
+  schema, exercise CRUD, the document↔job link, job status transitions and a transaction/rollback case
+  against the real container, then delete the id-prefixed rows they created.
+- **Live database verification** (real, not mocked) against `agentforge-postgres` at `127.0.0.1:15432`:
+  `show server_version` → **16.14**; the `documents` and `ingestion_jobs` tables, their columns, the
+  `ck_documents_status` / `ck_documents_chunk_count` / `ck_ingestion_jobs_status` CHECK constraints, the
+  `documents_ingestion_job_id_fkey` FK (`ON DELETE SET NULL`) and the six indexes were all present as
+  designed (introspected from `information_schema` / `pg_constraint` / `pg_indexes`).
+- The default-run suite grew from Task 018's **335 passed, 0 skipped** to **346 passed, 8 skipped**
+  (Task 019 adds 19 tests: 7 schema + 4 health = 11 that always run, plus 8 integration that skip
+  without a DSN). **No existing test changed behaviour.**
 
 ### Backend — Task 018, 2026-12-27 (live stack up: API + Qdrant + Ollama + Redis)
 
@@ -780,19 +836,26 @@ Qdrant round-trip.
   appear as separate sources when they all clear the relevance floor.
 - `/health/ready` checks **Ollama, Qdrant and Redis** (each with a 5 s timeout, per-dependency status under
   `checks`, 503 if any is unavailable); the Qdrant probe reuses `QdrantClient.is_ready()` and the Redis
-  probe pings the ARQ pool. A Postgres check is still pending until its client exists.
+  probe pings the ARQ pool. **Task 019** adds an **optional** Postgres check (a `SELECT 1` reachability
+  probe) that is reported **only when `DATABASE_URL` is configured** — when it is unset no `postgres` key
+  appears, so the probe shape is unchanged for the default install. The check confirms reachability only
+  (not that the schema matches the models).
 - Readiness is **probe-based, not deep**: the Ollama check hits `/api/version` (live process, not a model
   call) and the Qdrant check hits `/readyz` (store reachable) — neither verifies that a specific model is
   pulled or that the target collection exists, so a reachable-but-unconfigured dependency still reports ok.
   The Redis check confirms the **broker is reachable** (jobs can be enqueued); it does **not** verify that
   an ARQ **worker** is running, so readiness can be green while submitted jobs sit `queued`. Worker
   availability is a separate concern and is not conflated with Redis availability.
-- **Job status lives only in Redis (ARQ's result store), with no Postgres job table** — a finished job stays
+- **Job status lives only in Redis (ARQ's result store) at runtime** — a finished job stays
   pollable for `JOB_RESULT_RETENTION_SECONDS` (default 1 h) and then returns `404`; there is **no
   cancellation, progress reporting or long-term job history**. Delivery is **at-least-once**, not
   exactly-once: a worker crash mid-job can re-run it, so a job is re-entrant by design (deterministic
   document ids make a re-run replace, not duplicate, a document). No multi-step pipelines, no job
-  priorities, no scheduled jobs.
+  priorities, no scheduled jobs. **Task 019** added an `ingestion_jobs` Postgres table and a
+  transactional repository for it, but **nothing writes to it yet** — the durable job history the table
+  enables is not wired into the queue/worker path, so this limitation stands until a following task
+  records jobs. Likewise, document metadata still lives **only** in Qdrant payloads at runtime; the
+  `documents` table and its repository exist but are **not yet written to**.
 - **The dedupe id is deterministic, not a lock** — re-submitting the *same* source+arguments while its job
   or result still exists is deduplicated (the response says `deduplicated: true`), but once the result
   expires a later identical submission starts a fresh job; dedupe is best-effort, not a mutex.
@@ -918,11 +981,27 @@ approved) still occupies disk but was not touched.
   (`services/api/tests/test_retrieval_quality.py`, which contrasts the `0.0` baseline with the `0.3`
   floor) and three regression tests in `services/api/tests/test_retrieval.py`; the full backend suite is
   **335 passed, 0 skipped** (live) and Ruff is clean. No API-contract, dependency or integration change.
+- **Implemented + Tested, but NOT wired into ingestion (Task 019):** the PostgreSQL metadata **foundation**
+  — an optional/opt-in async engine + session lifecycle (`app/db.py`: `create_db_engine`,
+  `create_session_factory`, `get_db_engine`, `get_session_factory`, `init_models`, `ping_database`), the
+  `documents` + `ingestion_jobs` SQLAlchemy models (`app/models.py`, no embeddings — Qdrant stays the
+  vector store), a transactional `MetadataStore` repository (`app/services/metadata.py`), the
+  lifespan create/bootstrap/dispose wiring (`app/main.py`), and an **optional** `postgres` readiness check
+  that is only reported when `Settings.database_url` is configured (`app/routers/health.py`). Covered by
+  `services/api/tests/test_metadata.py` (schema unit tests always run; repository CRUD/transaction/
+  constraint tests run only when `AGENTFORGE_TEST_DATABASE_URL` is set) and 4 readiness-branch tests in
+  `services/api/tests/test_health.py`. Backend suite **346 passed, 8 skipped** with no test DSN and
+  **354 passed, 0 skipped** against the live Postgres DSN; Ruff clean. Live Postgres **16.14** connectivity,
+  schema, CRUD and transaction/rollback were verified. The engine defaults to **unset** (no `.env`), so the
+  running behaviour of the app is unchanged; the metadata store is deliberately **not yet called** by the
+  ingestion path (that wiring + backfill is the proposed Task 020).
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
 - **Not implemented:** multi-page crawling, PDF/DOCX ingestion, reranking / hybrid retrieval, streaming
-  answers, the Postgres client, agents, job cancellation/progress, chat history/multi-turn, and async
-  ingestion for text/upload (only URL and GitHub are queued).
+  answers, agents, job cancellation/progress, chat history/multi-turn, and async ingestion for
+  text/upload (only URL and GitHub are queued). The PostgreSQL metadata store is **built but not wired
+  into ingestion** and there is **no backfill** of documents already in Qdrant; schema evolution is
+  additive (`create_all`) and Alembic is deliberately deferred until the schema must change in place.
 
 ## 11. Git & remote status
 
@@ -954,9 +1033,10 @@ approved) still occupies disk but was not touched.
 | Task 017 publication sync commit | `2818088` (`docs: record Task 017 publication state`) |
 | Task 018 feature commit | `7bf8395` (`feat(rag): add configurable retrieval relevance threshold`) |
 | Task 018 docs commit | `3062d4a` (`docs: record Task 018 retrieval quality evaluation`) |
+| Task 018 publication sync commit | `554c9f9` (`docs: record Task 018 publication state`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `3062d4a` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **clean** — Task 018 is committed and pushed (`7bf8395` + `3062d4a`), plus this publication-state docs commit; no uncommitted changes |
+| Remote HEAD | `554c9f9` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **Task 019 uncommitted** — five modified (`services/api/app/config.py`, `services/api/app/main.py`, `services/api/app/routers/health.py`, `services/api/pyproject.toml`, `services/api/tests/test_health.py`) and four new (`services/api/app/db.py`, `services/api/app/models.py`, `services/api/app/services/metadata.py`, `services/api/tests/test_metadata.py`) files, plus the Task 019 documentation edits. **Nothing staged, committed or pushed** (awaiting owner review). |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -983,6 +1063,13 @@ publication; it is on `origin/main`. **Task 018** (RAG retrieval quality audit �
 `Settings.rag_min_score` + `RetrievalService._apply_relevance_floor`, the deterministic evaluation
 `services/api/tests/test_retrieval_quality.py`, three regression tests, and a `README`/`DECISIONS`/docs
 update) is **implemented, evaluated, reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs;
-335 passed, 0 skipped; Ruff clean). Remote HEAD is `3062d4a`; local `main` is **in sync** with
-`origin/main` (0 ahead / 0 behind) and the working tree is **clean** after publication. A follow-up
-`docs: record Task 018 publication state` commit is the last docs correction.
+335 passed, 0 skipped; Ruff clean). A follow-up `554c9f9` (`docs: record Task 018 publication state`) is
+the last commit on `origin/main`. **Task 019** (PostgreSQL metadata layer — audit + foundation: the
+optional async engine/session lifecycle `app/db.py`, the `documents`/`ingestion_jobs` models
+`app/models.py`, the transactional `MetadataStore` `app/services/metadata.py`, the lifespan wiring, the
+optional `postgres` readiness check, and `services/api/tests/test_metadata.py` + readiness tests, plus the
+`sqlalchemy[asyncio]` 2.1.10 + `asyncpg` 0.32.0 dependencies) is **implemented and tested but NOT
+committed** — 346 passed / 8 skipped with no test DSN, 354 passed / 0 skipped against the live Postgres
+DSN, Ruff clean, live Postgres 16.14 verified. Remote HEAD is `554c9f9`; local `main` matches it and the
+Task 019 working tree is **uncommitted**, awaiting review. Do **not** stage, commit or push until the
+owner approves.

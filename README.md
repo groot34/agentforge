@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. Task 015 makes ingestion **asynchronous**: a dedicated ARQ worker on the existing Redis queues URL and GitHub-repository ingestion jobs (`POST /jobs/ingest/url`, `POST /jobs/ingest/github` → `202` + a job id) and a status endpoint (`GET /jobs/{job_id}`) reports `queued`/`running`/`complete`/`failed` without holding the HTTP request open; the existing synchronous `/documents/*` endpoints are unchanged and reused by the worker. Task 016 gives the backend a first product surface in the frontend: the Next.js app can ingest a URL, a GitHub repository, an uploaded file or pasted text and follow the queued URL/GitHub jobs live, through one typed API client (`apps/web/lib/api.ts`) and a polling job-status panel. Task 017 adds the **Ask** surface on top of the RAG backend: a question is sent to `POST /chat/ask` through the same client and the page shows the grounded answer plus the citations it was built from (document id, chunk index, score, point id, metadata), reports the honest "no relevant context" case, and cancels a stale request. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. Task 010 closes the loop with an end-to-end RAG pipeline — a retrieval service and a grounded-generation RAG service, exposed at `POST /chat/ask`, returning an answer plus citations built from the chunks actually retrieved. Task 011 adds the first real ingestion *source*: a validated file-upload endpoint (`POST /documents/upload`) that accepts text/Markdown/CSV files, enforces a size + MIME policy, decodes the text and feeds it through the same ingestion pipeline. Task 012 adds a second source — a validated URL fetcher (`POST /documents/url`) that fetches a single documentation URL behind an SSRF guard, extracts readable text and feeds the same pipeline. Task 013 adds the third source — **GitHub repository ingestion** (`POST /documents/github`): it resolves a public repository ref to an immutable commit, lists the tree over the GitHub REST API, selects text/code files with a configurable extension allowlist (plus excluded-directory and lockfile denylists) and feeds each file through the same pipeline with per-file provenance metadata (repository, ref, commit, file path) under hard file-count / per-file / total-size caps. Task 014 wires the vector store into operations: `GET /health/ready` now probes **both** Ollama and Qdrant (per-dependency status, 503 if either is down) while `GET /health` stays a dependency-free liveness probe. Task 015 makes ingestion **asynchronous**: a dedicated ARQ worker on the existing Redis queues URL and GitHub-repository ingestion jobs (`POST /jobs/ingest/url`, `POST /jobs/ingest/github` → `202` + a job id) and a status endpoint (`GET /jobs/{job_id}`) reports `queued`/`running`/`complete`/`failed` without holding the HTTP request open; the existing synchronous `/documents/*` endpoints are unchanged and reused by the worker. Task 016 gives the backend a first product surface in the frontend: the Next.js app can ingest a URL, a GitHub repository, an uploaded file or pasted text and follow the queued URL/GitHub jobs live, through one typed API client (`apps/web/lib/api.ts`) and a polling job-status panel. Task 017 adds the **Ask** surface on top of the RAG backend: a question is sent to `POST /chat/ask` through the same client and the page shows the grounded answer plus the citations it was built from (document id, chunk index, score, point id, metadata), reports the honest "no relevant context" case, and cancels a stale request. Task 018 adds a **configurable retrieval relevance floor** (`RAG_MIN_SCORE`, default `0.3`): chunks scoring below it are discarded before they can ground an answer, so weak/noise matches no longer produce a confidently-cited answer and the honest insufficient-context reply is reachable. Task 019 audits the data architecture and lays the **foundation** of a PostgreSQL metadata layer: an optional async engine/session lifecycle (`app/db.py`), `documents` + `ingestion_jobs` models (`app/models.py`), a transactional `MetadataStore` repository (`app/services/metadata.py`) and an optional `postgres` readiness check — deliberately **not** storing embeddings (Qdrant remains the vector store) and **not yet wired into ingestion** (that wiring plus a backfill of existing Qdrant documents is the proposed next task). See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -44,6 +44,8 @@ AgentForge/
 │       ├── app/
 │       │   ├── main.py        # App factory, CORS, routers, lifespan
 │       │   ├── config.py      # Pydantic Settings (env-driven)
+│       │   ├── db.py          # Optional Postgres async engine/session lifecycle (Task 019)
+│       │   ├── models.py      # documents + ingestion_jobs models, no embeddings (Task 019)
 │       │   ├── clients.py     # Shared httpx + Qdrant + Redis/ARQ pool lifecycle + deps
 │       │   ├── worker.py      # ARQ worker settings + background ingestion jobs (Task 015)
 │       │   ├── routers/health.py   # /health, /health/ready
@@ -62,7 +64,8 @@ AgentForge/
 │       │   ├── services/github_fetch.py # GitHub repo parse/select/guarded fetch (reuses url_fetch)
 │       │   ├── services/queue.py        # ARQ enqueue/status wrapper (dedupe + sanitised view)
 │       │   ├── services/retrieval.py    # Embed question → retrieve chunks (no generation)
-│       │   └── services/rag.py          # Retrieve → controlled prompt → grounded answer + citations
+│       │   ├── services/rag.py          # Retrieve → controlled prompt → grounded answer + citations
+│       │   └── services/metadata.py     # Transactional MetadataStore over the Postgres tables (Task 019)
 │       └── tests/
 ├── infra/
 │   ├── docker-compose.yml    # Qdrant + Postgres + Redis
@@ -110,7 +113,7 @@ copy .env.example .env    # optional; defaults work out of the box
 uvicorn app.main:app --reload --port 8000
 ```
 
-Health endpoints: `GET /health` (liveness — the process is up; it never contacts a dependency, so it stays 200 even when Ollama or Qdrant is down), `GET /health/ready` (readiness — probes **Ollama and Qdrant**; returns **503** if either is unavailable and reports a per-dependency status under `checks`).
+Health endpoints: `GET /health` (liveness — the process is up; it never contacts a dependency, so it stays 200 even when Ollama or Qdrant is down), `GET /health/ready` (readiness — probes **Ollama and Qdrant**; returns **503** if either is unavailable and reports a per-dependency status under `checks`). When the optional metadata store is configured (`DATABASE_URL` set), `/health/ready` **also** probes PostgreSQL under `checks["postgres"]`; when it is unset, no `postgres` key is reported and the response shape is unchanged (Task 019).
 
 Vector endpoints (Task 008; require Qdrant running — see below):
 
@@ -203,6 +206,7 @@ All variables are documented in `.env.example` (root) and `services/api/.env.exa
 - `RAG_TOP_K`, `RAG_TEMPERATURE`, `RAG_MIN_SCORE` — chunks retrieved per question (1–20), answer temperature, and the relevance floor (cosine similarity below this is discarded before grounding; `0.0` disables it; default `0.3`)
 - `REDIS_URL` — Redis (ARQ job-queue) broker URL; defaults to `redis://127.0.0.1:6379/0` (the default is IPv4 on purpose — on Windows `localhost` resolves to `::1` first and the connect hangs, see `docs/DECISIONS.md`)
 - `JOB_QUEUE_NAME`, `JOB_TIMEOUT_SECONDS`, `JOB_RESULT_RETENTION_SECONDS`, `JOB_MAX_CONCURRENCY`, `JOB_MAX_TRIES`, `JOB_RETRY_DEFER_SECONDS`, `REDIS_CONNECT_TIMEOUT_SECONDS` — ARQ worker: queue name, per-job timeout, how long a finished job stays pollable, concurrency, bounded retry count/backoff and the Redis connect timeout
+- `DATABASE_URL` (optional) — the PostgreSQL metadata store DSN (`postgresql+asyncpg://user:pass@host:port/db`). **Unset by default**: with it unset no engine is created, `/health/ready` reports no `postgres` key, and the app behaves exactly as before. Set it to enable the metadata layer (the schema is created additively at startup — never dropped). `DB_CONNECT_TIMEOUT_SECONDS` bounds the connect attempt.
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
 - `NEXT_PUBLIC_API_URL` — frontend → backend URL
 - `POSTGRES_*`, `QDRANT_*`, `REDIS_*` — infrastructure ports/credentials
@@ -235,16 +239,24 @@ vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`), the chunk
 tests (`test_github_fetch.py`), the GitHub-API tests (`test_documents_github_api.py`), the
 retrieval-service tests (`test_retrieval.py`), the RAG-service tests (`test_rag.py`), the retrieval-quality
 evaluation (`test_retrieval_quality.py`), the chat-API tests
-(`test_chat_api.py`), the job-API tests (`test_jobs_api.py`) and the worker tests (`test_worker.py`) — all
+(`test_chat_api.py`), the job-API tests (`test_jobs_api.py`), the worker tests (`test_worker.py`) and the
+metadata tests (`test_metadata.py` — its schema unit tests always run; its repository CRUD/transaction
+tests are **skipped** unless `AGENTFORGE_TEST_DATABASE_URL` points at a live PostgreSQL) — all
 backed by `httpx.MockTransport` and, for the job tests, a **mocked Redis/ARQ** (the URL and GitHub tests
 also mock DNS; no live website, GitHub API or Redis is contacted).
 **Conditional:** the live Ollama integration tests (`test_ollama.py`) run when Ollama is reachable and
 the models are pulled; the live vector round-trip (`test_qdrant_live.py`), the live document-ingestion
 round-trip (`test_ingestion_live.py`), the live upload round-trip (`test_upload_live.py`), the live RAG
 round-trip (`test_rag_live.py`) and the live GitHub round-trip (`test_github_live.py`) additionally need
-Qdrant reachable. Otherwise they **skip** for that honest reason.
+Qdrant reachable. The live metadata repository tests (`test_metadata.py`) run when
+`AGENTFORGE_TEST_DATABASE_URL` is set **and** that PostgreSQL is reachable. Otherwise they **skip** for
+that honest reason.
 
-Latest verified live run (Task 018 RAG retrieval-quality audit, Redis + Qdrant + Ollama up): **335
+Latest verified run (Task 019 PostgreSQL metadata layer): **346 passed, 8 skipped** with **no** test DSN
+(the 8 skips are the live-Postgres repository tests), and **354 passed, 0 skipped** with
+`AGENTFORGE_TEST_DATABASE_URL` pointing at the running `agentforge-postgres` container (PostgreSQL 16.14) —
+live connectivity, schema, CRUD and transaction/rollback verified; Ruff clean. Latest verified live run
+(Task 018 RAG retrieval-quality audit, Redis + Qdrant + Ollama up): **335
 passed, 0 skipped** — including the new deterministic retrieval-quality evaluation and the live RAG
 round-trip (which passed with the default relevance floor of `0.3`, confirming genuine retrieval is not
 regressed). Earlier verified live run (Task 015 incl. its reliability review, Redis + Qdrant + Ollama up): **323

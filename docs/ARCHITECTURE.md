@@ -48,7 +48,9 @@ Layered internally; still one deployable service (modular monolith):
   5 s timeout, reports a per-dependency status under `checks`, and returns 503 if any is unavailable. The
   Redis check confirms the **broker** is reachable (jobs can be enqueued); it does not verify that a worker
   process is running — readiness deliberately does not conflate "Redis up" with "a worker is alive". A
-  Postgres check is added when its client exists (Phase 2).
+  Postgres check is added **only when the optional metadata store is configured** (`Settings.database_url`
+  set): in that case `/health/ready` also probes Postgres under `checks["postgres"]`; when it is unset there
+  is **no** `postgres` key and the response shape is unchanged (Task 019).
 - `services/` — integrations. Implemented: `ollama` (chat + embeddings), `qdrant` (thin REST client +
   `match_filter`), `vector_store` (embeds text via Ollama and stores/searches it in Qdrant, incl. a
   `document_id` payload filter; owns `DOCUMENT_ID_KEY`), `chunking` (pure text splitter), `ingestion`
@@ -62,10 +64,25 @@ Layered internally; still one deployable service (modular monolith):
   `queue` (a thin ARQ enqueue/status wrapper: deterministic dedupe job ids + a sanitised status view),
   `retrieval`
   (`RetrievalService`: embed the question → filtered top-k chunks) and `rag` (`RagService`: retrieve →
-  controlled numbered prompt → grounded answer + citations). `clients.py` owns the shared
+  controlled numbered prompt → grounded answer + citations). **Task 019** adds `metadata`
+  (`MetadataStore`: a transactional repository over the `documents` + `ingestion_jobs` tables — see below;
+  it is **built but not yet called by any ingestion path**). `clients.py` owns the shared
   `httpx.AsyncClient`, the dedicated non-keep-alive fetch client, the Qdrant client and the ARQ Redis pool
   lifecycle (FastAPI lifespan), plus the worker's matching client factories. `app/worker.py` holds the ARQ
   `WorkerSettings` and the background `ingest_url` / `ingest_github` jobs.
+- **Metadata layer (PostgreSQL, Task 019 — foundation).** `app/db.py` owns the **optional** async
+  engine/session lifecycle (`create_db_engine`, `create_session_factory`, `get_db_engine`,
+  `get_session_factory`, `init_models`, `ping_database`), wired into the same lifespan as the other
+  clients and disposed on shutdown; when `Settings.database_url` is unset no engine is created and the
+  app runs exactly as before. `app/models.py` defines the SQLAlchemy 2.0 models — `documents`
+  (`id` = the Qdrant `document_id`, `source_type`, `source_uri`, `status`, `chunk_count`,
+  `ingestion_job_id`) and `ingestion_jobs` (`id` = the ARQ job id, `function`, `status`, `source_type`,
+  `source_uri`, `error`, timestamps) — with `CHECK` constraints and indexes. **No embeddings are stored in
+  PostgreSQL**; Qdrant remains the vector store. Schema creation is additive and idempotent
+  (`Base.metadata.create_all`), so an existing database is never dropped or rewritten. The intent is that
+  Postgres eventually becomes the source of truth for document metadata and ingestion lifecycle while
+  Qdrant keeps the vectors, but the wiring of `MetadataStore` into ingestion and any backfill of the
+  documents already in Qdrant are **not done yet** (proposed Task 020).
 - `ingestion/` — fetchers (GitHub API, URL crawler, file upload), embedder, Qdrant writer. Runs as
   background jobs. *(partial — the file-upload **source** (Task 011), a single-URL **source** with an
   SSRF guard (Task 012) and a public-repository **source** (Task 013) exist as validated endpoints, and
@@ -80,7 +97,10 @@ Layered internally; still one deployable service (modular monolith):
 ### Infrastructure (Docker Compose)
 
 - `qdrant/qdrant` — vector database (collections per source type).
-- `postgres:16` — metadata: users/sources/documents/jobs/eval results.
+- `postgres:16` — metadata: users/sources/documents/jobs/eval results. **Task 019** added the first slice:
+  the optional `documents` + `ingestion_jobs` tables behind `app/db.py`/`app/models.py`
+  (`MetadataStore`); the metadata is **not yet written by ingestion** (the store is built but unwired).
+  Host port **15432** (5432 is taken by a native Windows PostgreSQL).
 - `redis:7` — job queue (**ARQ**, used for background ingestion from Task 015) + optional response cache.
 - `ollama/ollama` — local LLM + embedding inference.
 - `api`, `web` — application containers.
@@ -89,7 +109,7 @@ Layered internally; still one deployable service (modular monolith):
 
 1. **Local-first inference.** Ollama serves both chat completions and embeddings. No external API dependency; Gemini free tier is an optional provider behind an interface, never required.
 2. **Modular monolith, not microservices.** One FastAPI process owns ingestion, RAG, and agents. Splitting now adds Docker/ops complexity with zero benefit at this scale. Internal module boundaries keep future extraction possible.
-3. **Qdrant over pgvector/Chroma.** Qdrant has a clean REST/gRPC API, Docker image, payload filtering (filter by source/repo), and is the industry-standard local vector DB. Postgres stays for relational metadata — each tool does what it does best.
+3. **Qdrant over pgvector/Chroma.** Qdrant has a clean REST/gRPC API, Docker image, payload filtering (filter by source/repo), and is the industry-standard local vector DB. Postgres stays for relational metadata — each tool does what it does best. **Task 019** began that split: an optional PostgreSQL metadata layer (`documents` + `ingestion_jobs`) exists as a foundation, deliberately **not** storing embeddings, so Qdrant keeps owning vectors. Decisions and dependencies are recorded in `docs/DECISIONS.md`.
 4. **Redis for jobs, not Celery.** A lightweight async queue (**ARQ** — now used for background ingestion, Task 015) fits FastAPI's async model and one-person ops burden. Celery adds a broker+worker+beat complexity we don't need yet.
 5. **LangGraph over raw LangChain chains.** Agents need cycles (plan → tool → reflect → retry). LangGraph models that as explicit state graphs; LangChain supplies models, retrievers, and tools.
 6. **Chunking strategy.** Recursive character splitting (~512–1024 tokens, 15% overlap) for docs/code; code-aware splitting for repos later. Chunk metadata (source, path, commit SHA) stored in Qdrant payloads for citations.
@@ -98,6 +118,11 @@ Layered internally; still one deployable service (modular monolith):
 ## Data flow
 
 **Ingestion:** source → fetch → clean/normalize → chunk → embed (Ollama) → upsert Qdrant + metadata Postgres → job status Redis/Postgres.
+
+*Task 019 note:* the `metadata Postgres` hop is **not yet implemented** — ingestion writes only to Qdrant
+today. The PostgreSQL metadata foundation (`documents` + `ingestion_jobs`, see the Components section)
+exists but is **not called by ingestion**; wiring it in (+ an optional backfill of the documents already in
+Qdrant) is the proposed Task 020. Job status currently lives in Redis (ARQ's result store), not Postgres.
 
 **Async ingestion (Task 015):** client → `POST /jobs/ingest/{url,github}` → `202` + job id (job queued on Redis) → ARQ worker picks it up → same fetch → chunk → embed → upsert → `GET /jobs/{job_id}` polls the status until `complete`/`failed`. Job status lives in Redis (ARQ's result store), not Postgres.
 
