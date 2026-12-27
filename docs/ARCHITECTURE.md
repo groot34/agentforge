@@ -38,12 +38,16 @@ AgentForge is a modular monolith split into two deployable applications plus man
 
 Layered internally; still one deployable service (modular monolith):
 
-- `routers/` — HTTP endpoints. Implemented: `health` (`/health`, `/health/ready`) and `vector`
-  (`/vector/*`). Planned: sources, chat, jobs.
-- `services/` — integrations. Implemented: `ollama` (chat + embeddings), `qdrant` (thin REST client)
-  and `vector_store` (embeds text via Ollama and stores/searches it in Qdrant). `clients.py` owns the
-  shared `httpx.AsyncClient` and the Qdrant client lifecycle (FastAPI lifespan).
-- `ingestion/` — fetchers (GitHub API, URL crawler, file upload), text splitters, embedder, Qdrant writer. Runs as background jobs. *(planned)*
+- `routers/` — HTTP endpoints. Implemented: `health` (`/health`, `/health/ready`), `vector`
+  (`/vector/*`) and `documents` (`/documents/ingest`, `/documents/{document_id}`). Planned: sources,
+  chat, jobs.
+- `services/` — integrations. Implemented: `ollama` (chat + embeddings), `qdrant` (thin REST client),
+  `vector_store` (embeds text via Ollama and stores/searches it in Qdrant), `chunking` (pure text
+  splitter) and `ingestion` (`IngestionService`: chunk → embed → store with rollback). `clients.py` owns
+  the shared `httpx.AsyncClient` and the Qdrant client lifecycle (FastAPI lifespan).
+- `ingestion/` — fetchers (GitHub API, URL crawler, file upload), embedder, Qdrant writer. Runs as
+  background jobs. *(planned — the splitter/embedder/store steps now exist in `services/`; fetchers and
+  jobs are not built yet)*
 - `rag/` — retriever (hybrid: vector + optional keyword), prompt assembly, generator. *(planned)*
 - `agents/` — LangGraph graphs: question router → retrieve → answer; later a planner agent with tools (search docs, read source, cite). *(planned)*
 - `observability/` — LangSmith-free local tracing: structured logs + OpenTelemetry-ready hooks. *(planned)*
@@ -74,9 +78,11 @@ Layered internally; still one deployable service (modular monolith):
 
 **Agent mode (later):** LangGraph router decides between direct RAG answer, multi-step retrieval, or tool use (e.g., "compare these two repos" → fetch both → retrieve → synthesize).
 
-*Implemented so far (Task 008):* the embed → store and embed → search primitives exist as
-`VectorStore` behind `/vector/*` — the vector half of the query flow. Chunking, ingestion, prompt
-assembly and generation are still to come.
+*Implemented so far (Tasks 008/009):* the embed → store and embed → search primitives exist as
+`VectorStore` behind `/vector/*` — the vector half of the query flow. On the ingestion side, text is
+split into overlapping chunks (`services/chunking.py`) and a whole document (chunk → embed → store, with
+rollback and document-level delete) is handled by `IngestionService` behind `/documents/*`. Fetching
+sources, background jobs, prompt assembly and generation are still to come.
 
 ## Security & safety
 

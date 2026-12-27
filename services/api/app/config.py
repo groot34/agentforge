@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -41,6 +41,18 @@ class Settings(BaseSettings):
     # a width mismatch between the model and the collection cannot occur silently.
     qdrant_collection: str = "agentforge_chunks"
     qdrant_timeout_seconds: float = Field(default=10.0, gt=0)
+
+    # Text chunking (Task 009). Documents are packed on word boundaries into
+    # chunks of at most ``chunk_size`` characters, with ``chunk_overlap``
+    # characters of trailing context carried into the next chunk.
+    chunk_size: int = Field(default=800, gt=0)
+    chunk_overlap: int = Field(default=100, ge=0)
+
+    @model_validator(mode="after")
+    def _validate_chunking(self) -> "Settings":
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

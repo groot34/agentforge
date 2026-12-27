@@ -236,6 +236,33 @@ class QdrantClient:
         self._ensure_ok(resp, "delete")
         return len(ids)
 
+    @staticmethod
+    def _match_filter(key: str, value: Any) -> dict[str, Any]:
+        """Build a Qdrant filter matching points whose ``key`` equals ``value``."""
+        return {"must": [{"key": key, "match": {"value": value}}]}
+
+    async def count(self, *, key: str, value: Any) -> int:
+        """Return the number of points whose payload ``key`` equals ``value``."""
+        body = {"filter": self._match_filter(key, value), "exact": True}
+        resp = await self._send(
+            "POST", f"/collections/{self._collection}/points/count", json=body
+        )
+        self._ensure_ok(resp, "count")
+        data = self._parse_json(resp, "count")
+        result = data.get("result") or {}
+        return int(result.get("count", 0))
+
+    async def delete_where(self, *, key: str, value: Any) -> None:
+        """Delete every point whose payload ``key`` equals ``value``."""
+        body = {"filter": self._match_filter(key, value)}
+        resp = await self._send(
+            "POST",
+            f"/collections/{self._collection}/points/delete",
+            json=body,
+            params={"wait": "true"},
+        )
+        self._ensure_ok(resp, "delete_by_filter")
+
     async def is_ready(self) -> bool:
         """Return True when Qdrant answers its readiness probe."""
         try:

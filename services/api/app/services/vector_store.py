@@ -87,6 +87,22 @@ class VectorStore:
         """Delete stored points by id; return the number requested for deletion."""
         return await self._qdrant.delete(point_ids)
 
+    async def count_by_metadata(self, key: str, value: Any) -> int:
+        """Count stored points whose payload ``key`` equals ``value``."""
+        return await self._qdrant.count(key=key, value=value)
+
+    async def delete_by_metadata(self, key: str, value: Any) -> int:
+        """Delete every point whose payload ``key`` equals ``value``.
+
+        Returns the number of points that matched (and were deleted). Counting
+        first keeps the summary meaningful, since Qdrant's filter delete reports
+        only completion, not an affected count.
+        """
+        matched = await self._qdrant.count(key=key, value=value)
+        if matched:
+            await self._qdrant.delete_where(key=key, value=value)
+        return matched
+
 
 def build_vector_store(
     *,

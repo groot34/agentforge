@@ -271,7 +271,63 @@ test collection removed).
 (`sentinel-incident-investigator`), so the API was bound to `127.0.0.1:8010` for the HTTP checks — a
 deviation from the default port only, no code impact.
 **Git commit:** the Task 008A doc updates are included in commit
-`5f3e29fc4c9044174412275362d6b54a38f1a0f4` (committed in Task 008C; not pushed).
+`5f3e29fc4c9044174412275362d6b54a38f1a0f4` (committed in Task 008C; not pushed); the remaining
+continuity-doc updates were committed as `dd397c6` (`docs: record verified Qdrant implementation`) and
+pushed to `origin/main` in **Task 008D**.
+
+---
+
+## Task 009 — Text chunking & document ingestion
+
+**Date:** 2026-12-27
+**Work completed:**
+- Added `app/services/chunking.py`: a pure, dependency-free `chunk_text(text, *, chunk_size, overlap)`
+  that strips whitespace, returns `[]` for empty input and a single chunk when the text fits. Longer
+  text is packed on word boundaries to fill `chunk_size`, carrying the largest fitting word-tail forward
+  as **overlap** (stable source order; `chunk_size > 0` and `0 <= overlap < chunk_size` enforced;
+  an over-long single token is kept whole rather than split).
+- Extended `Settings` (`app/config.py`) with `chunk_size` (default **800**) and `chunk_overlap`
+  (default **100**), plus a `model_validator` that rejects `chunk_overlap >= chunk_size`.
+- Added filter-based ops to `app/services/qdrant.py`: `_match_filter()`, `count(key, value)` and
+  `delete_where(key, value)`; added `VectorStore.count_by_metadata()` / `delete_by_metadata()` (count
+  first, then delete, returning the counted total — Qdrant's delete reports completion, not a count).
+- Added `app/services/ingestion.py`: `IngestionService.ingest(text, document_id=None, metadata=None)`
+  chunks the text, resolves/generates a `document_id`, embeds + upserts each chunk via the existing
+  `VectorStore` with reserved payload keys (`document_id`, `chunk_index`, `chunk_count`, `text` that
+  override caller metadata), and returns `IngestionResult(document_id, chunks, point_ids)`. On an
+  `OllamaError`/`QdrantError` mid-document it **rolls back** the chunks stored so far (best-effort) so no
+  half-written document is left. `delete_document(document_id)` deletes all of a document's chunks.
+- Added `app/routers/documents.py`: `POST /documents/ingest` (201) and `DELETE /documents/{document_id}`
+  with thin Pydantic request/response models; wired into `app/main.py`. Both endpoints reuse the shared
+  Qdrant client + Ollama path and return 503 when a backend is down.
+- Tests: `test_chunking.py` (10), `test_ingestion.py` (7, mock transport incl. rollback vs reserved
+  metadata and filter delete), `test_documents_api.py` (6, stub service incl. 201/422/503) and the live
+  `test_ingestion_live.py` (1, skips unless Qdrant + Ollama + embed model are present).
+- Docs: `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, both `.env.example` files, this entry
+  and the continuity files; created `docs/TASK_009_REPORT.md`.
+
+**Files created:** `services/api/app/services/chunking.py`, `services/api/app/services/ingestion.py`,
+`services/api/app/routers/documents.py`, `services/api/tests/test_chunking.py`,
+`services/api/tests/test_ingestion.py`, `services/api/tests/test_documents_api.py`,
+`services/api/tests/test_ingestion_live.py`, `docs/TASK_009_REPORT.md`.
+**Files modified:** `services/api/app/config.py`, `services/api/app/main.py`,
+`services/api/app/services/qdrant.py`, `services/api/app/services/vector_store.py`, `README.md`,
+`docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `.env.example`, `services/api/.env.example`,
+`docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `pytest -q -rs`; `pytest tests/test_chunking.py tests/test_ingestion.py
+tests/test_documents_api.py tests/test_ingestion_live.py -q`; `ruff check app tests`;
+`uvicorn app.main:app --host 127.0.0.1 --port 8010` + live HTTP calls (ingest/search/retrieve/delete);
+`curl`/`Invoke-RestMethod` against Qdrant to confirm cleanup.
+**Tests and results:** `pytest -q -rs` → **67 passed in 31.32s** (0 skipped — the live Ollama tests, the
+live Qdrant round-trip and the new live document-ingestion round-trip all ran). The 24 new tests pass
+(10 chunking, 7 ingestion, 6 documents API, 1 live). `ruff check app tests` → **All checks passed!**
+Live HTTP (port 8010): ingest → `manual-doc-1 chunks=3`; search → top hit `0.7070`;
+retrieve → `chunk_index=0 chunk_count=3 source=manual`; delete → `{"deleted":3}` then `{"deleted":0}`;
+whitespace body → 422. Cleanup: `agentforge_chunks` back to **0** points.
+**Problems:** none with the implementation. Host port 8000 was again occupied by an unrelated local
+container, so the API was bound to `127.0.0.1:8010` for the HTTP checks (default-port deviation only).
+One ruff **RUF007** (`zip(chunks, chunks[1:])` → `itertools.pairwise()`) was fixed in `test_chunking.py`.
+**Git commit:** none (uncommitted, not pushed — per task instructions).
 
 ---
 

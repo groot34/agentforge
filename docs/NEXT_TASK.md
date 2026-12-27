@@ -1,76 +1,81 @@
-# Next Task — Task 009: Text chunking & document ingestion endpoint
+# Next Task — Task 011: File-upload ingestion source
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Do not commit or push. Task 008 (Qdrant integration & vector storage) is complete, **verified live**
-(Task 008A), and committed as `5f3e29f` (**not pushed**).
+Do not commit or push. Task 009 (text chunking & document ingestion) is complete and **verified live**
+but **uncommitted / not pushed** in the working tree.
 
 ---
 
 ## 1. Objective
 
-Turn the Task 008 vector-store primitive into the first real ingestion step: split a body of text into
-overlapping chunks and store each chunk (embedding + metadata) in Qdrant through the existing
-`VectorStore`, exposed as a single ingestion endpoint. This proves the "document → chunks → searchable
-embeddings" flow before any external fetchers (GitHub/URL/file) are built.
+Give the Task 009 ingestion pipeline a first real *source*: accept an uploaded text/Markdown file,
+validate it, extract its text and feed it through the existing `IngestionService` (chunk → embed →
+store). This turns "a caller pastes text" into "a user uploads a document", without adding an external
+network fetcher yet.
 
 ## 2. Background
 
-- Task 008 added `app/services/qdrant.py` (thin REST client), `app/services/vector_store.py`
-  (`upsert_text`, `search`, `retrieve`, `delete`) and the `/vector/*` router. Retrieval works on single
-  chunks a caller submits by hand — there is **no chunker** yet.
-- `docs/ROADMAP.md` Phase 2 lists chunking ("recursive splitter, metadata preserved") as the next step;
-  Task 008 explicitly deferred chunking/ingestion.
+- Task 009 added `app/services/chunking.py`, `app/services/ingestion.py` and the `/documents/*` router
+  (`POST /documents/ingest`, `DELETE /documents/{document_id}`). Ingestion is proven end to end but only
+  for text submitted directly in the request body.
+- `docs/ROADMAP.md` Phase 2 lists **file upload** (with size + MIME validation) alongside GitHub and URL
+  fetchers; `AGENTS.md` §7 requires upload size + MIME allowlist validation.
+- Validated uploads are also the natural input for the still-planned background job queue, so keeping the
+  ingestion *service* the single funnel matters.
 
 ## 3. Exact scope
 
-1. Add a small, dependency-free chunker (e.g. `app/services/chunking.py`): split text on paragraph and
-   sentence boundaries toward a target chunk size with a configurable overlap; keep it a pure function
-   with typed inputs/outputs and unit tests. **Do not add LangChain** or a new dependency.
-2. Add config for chunk size / overlap (e.g. `CHUNK_SIZE`, `CHUNK_OVERLAP`) via `Settings`, with sane
-   defaults.
-3. Add a service method that chunks text and upserts every chunk via the existing `VectorStore`,
-   attaching per-chunk metadata (e.g. `chunk_index`, plus caller-supplied metadata) and returning the
-   stored point ids.
-4. Add one endpoint (e.g. `POST /ingest/text`) that accepts raw text + metadata and returns the created
-   point ids / count, delegating to the service. Keep handlers thin.
+1. Add `POST /documents/upload` (multipart/form-data) accepting one file, an optional `document_id` and
+   optional metadata; extract UTF-8 text and delegate to the existing `IngestionService.ingest()`.
+2. Enforce an upload policy in `Settings` (e.g. `UPLOAD_MAX_BYTES`, `UPLOAD_ALLOWED_MIME`) and reject
+   oversize or disallowed content types with a clear 4xx — **fail closed**.
+3. Validate/decode text safely (reject undecodable bytes); do not execute, render or fetch anything.
+4. Only *text-like* formats for now (e.g. `text/plain`, `text/markdown`, `text/csv`) — no PDF/DOCX
+   parsing yet (that needs a new dependency and separate approval).
 5. Tests:
-   - Unit tests for the chunker (boundaries, overlap, short/empty input).
-   - Unit test(s) for the ingest service path with a mocked transport (no live services).
-   - One live integration test (skips unless Qdrant + Ollama + the embedding model are available) that
-     ingests a short document and searches it back.
+   - Unit tests for the upload policy + text extraction (no live services; use `httpx.MockTransport` for
+     the service path).
+   - API tests for accepted/rejected uploads (size, MIME, empty, undecodable).
+   - One live integration test (skips unless Qdrant + Ollama + embed model present) that uploads a small
+     file, searches it back and deletes the document.
 
 ## 4. Files likely to be modified
 
-- `services/api/app/services/chunking.py` — new chunker.
-- `services/api/app/services/vector_store.py` — add a chunk-and-store method.
-- `services/api/app/routers/` — new ingest route (or extend `vector.py` if that reads better).
-- `services/api/app/config.py` — chunk settings.
-- `services/api/tests/` — new unit + integration tests.
-- `README.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+- `services/api/app/routers/documents.py` — add the upload route (or a small `uploads.py` router).
+- `services/api/app/services/` — a thin text-extraction/validation helper.
+- `services/api/app/config.py` — upload policy settings.
+- `services/api/tests/` — new unit + API + live tests.
+- `README.md`, `docs/ARCHITECTURE.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`,
+  `docs/AGENT_HANDOFF.md`, and a `docs/TASK_011_REPORT.md` if the owner asks for one.
 
 ## 5. Acceptance criteria
 
-- Text is chunked with sensible boundaries + overlap; each chunk is embedded and stored with metadata.
-- A phrase from an ingested document is returned by `/vector/search` as a top hit (live, when services run).
-- `pytest -q` green; `ruff check app tests` clean; no new runtime dependency.
-- No fetchers (GitHub/URL/file), no ARQ/Redis jobs, no Postgres schema, no RAG generation yet.
+- A small `.txt`/`.md` upload is ingested, searchable via `/vector/search` and deletable by document id.
+- Oversize / disallowed-MIME / undecodable / empty uploads are rejected with a clear 4xx and leave **no**
+  partial document in Qdrant.
+- `pytest -q` green; `ruff check app tests` clean; **no new dependency** without separate approval.
+- No GitHub API / URL crawler, no PDF/DOCX parsing, no ARQ/Redis jobs, no Postgres schema, no RAG.
 
 ## 6. Testing requirements
 
-- Unit tests must not require a live Qdrant/Ollama (mocked transport).
-- The live integration test may skip only when a service is genuinely absent.
+- Unit tests must not require live Qdrant/Ollama.
+- The live test may skip only when a service is genuinely absent.
 - Record actual observed output; never fabricate results.
 
 ## 7. Explicit non-goals
 
-- No GitHub API / URL crawler / file-upload fetchers (those are later Phase 2 tasks).
+- No GitHub API / URL-crawler fetchers (later Phase 2 tasks; the URL fetcher needs an SSRF guard first).
+- No PDF/DOCX/Office parsing or any new parsing dependency without explicit approval.
 - No ARQ/Redis job queue, no Postgres tables.
 - No LangChain/LangGraph.
 - No RAG prompt generation or chat endpoint (Phase 3).
-- Do not use `qwen3:14b`; do not add paid services or new dependencies.
+- Do not use `qwen3:14b`; do not add paid services.
 
 ## 8. Dependencies & blockers
 
 - **Blocked on:** owner approval of this task.
-- Builds on Task 008 (vector store). Requires the running Qdrant container and the installed
-  `nomic-embed-text` model for the live test (both available when Docker/Ollama are running).
+- Builds on Task 009 (ingestion service). Requires the running Qdrant container and the installed
+  `nomic-embed-text` model for the live test.
+- **Alternative next tasks** if the owner prefers a different order: (a) an **URL fetcher** with an SSRF
+  guard, (b) a **GitHub repository** fetcher, or (c) wiring a Qdrant readiness probe into
+  `/health/ready`. Each is a separate, approvable task.

@@ -151,3 +151,25 @@ Collection bootstrap is best-effort: a Qdrant outage logs a warning and does not
 ties collection width to the already-validated dimension contract so a silent mismatch cannot occur.
 Best-effort startup keeps the API usable (`/health` and Ollama routes) when Qdrant is down, while
 vector endpoints fail cleanly with 503.
+
+## 2026-12-27 — Dependency-free word-packing chunker and an ingestion service boundary — Task 009
+
+**Context.** The first ingestion step needs to split text into chunks before embedding. Options for the
+splitter: (A) add a framework splitter (LangChain `RecursiveCharacterTextSplitter`), or (B) write a
+small, dependency-free chunker. The ingestion flow also needs a place to live that is above
+`VectorStore` but below the HTTP layer.
+**Decision.** Option B: `app/services/chunking.py` exposes a pure `chunk_text(text, *, chunk_size,
+overlap)` implemented with only the standard library — no LangChain, no new dependency. Size/overlap
+come from `Settings` (`CHUNK_SIZE` default 800, `CHUNK_OVERLAP` default 100) with a validator rejecting
+`overlap >= size`. Document ingestion lives in `app/services/ingestion.py::IngestionService`, which
+chunks, embeds and stores each chunk through the existing `VectorStore` (single embed implementation),
+attaches reserved payload keys (`document_id`, `chunk_index`, `chunk_count`, `text`) that override caller
+metadata, and **rolls back** the chunks it stored if embedding/storage fails mid-document.
+Document-level delete is a Qdrant payload filter (`must: document_id == "..."`), exposed as
+`VectorStore.delete_by_metadata` and counted first because Qdrant's delete call reports completion, not
+an affected count. Routers stay thin and delegate to the service.
+**Rationale.** Keeps the dependency surface minimal and the behaviour fully testable as a pure function
+(aligned with "prefer the standard library", "do not add LangChain until the phase that requires it", and
+"routers stay thin"). Word-packing with carried-over overlap gives stable, overlapping, source-ordered
+chunks without a tokenizer dependency. The rollback keeps a failed ingest from leaving a partially
+stored, undeletable-by-index document. Counting before delete avoids reporting a fabricated number.

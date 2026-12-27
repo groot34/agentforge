@@ -4,7 +4,7 @@ An open-source, local-first AI knowledge and research platform. Ingests GitHub r
 
 ## Status
 
-**Phase 2 — Ingestion (just started).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
+**Phase 2 — Ingestion (in progress).** Phase 1 foundation is complete: monorepo scaffolded, infrastructure containers, FastAPI backend with health endpoints and direct Ollama integration, Next.js frontend shell. Both approved local models (`qwen2.5:3b-instruct`, `nomic-embed-text`) are installed and chat + 768-dim embeddings are verified end to end. Task 008 landed the first Phase 2 dependency: an asynchronous Qdrant vector-store layer (collection bootstrap, embed-upsert, semantic search, metadata retrieval, delete) exposed through the API. Task 009 added the first ingestion step — configurable text chunking plus a document-ingestion service (split → embed → store, with document-level delete) exposed at `POST /documents/ingest`. See `docs/PROJECT_STATE.md` for status and `docs/ROADMAP.md` for the plan.
 
 ## Engineering tracks
 
@@ -44,9 +44,12 @@ AgentForge/
 │       │   ├── clients.py     # Shared httpx + Qdrant client lifecycle + deps
 │       │   ├── routers/health.py   # /health, /health/ready
 │       │   ├── routers/vector.py   # /vector/* (upsert, search, retrieve, delete)
+│       │   ├── routers/documents.py # /documents/* (ingest, delete document)
 │       │   ├── services/ollama.py       # Direct Ollama HTTP integration
 │       │   ├── services/qdrant.py       # Thin Qdrant REST client
-│       │   └── services/vector_store.py # Embed (Ollama) + store/search (Qdrant)
+│       │   ├── services/vector_store.py # Embed (Ollama) + store/search (Qdrant)
+│       │   ├── services/chunking.py     # Pure text chunker (size + overlap)
+│       │   └── services/ingestion.py    # Split → embed → store, with rollback
 │       └── tests/
 ├── infra/
 │   ├── docker-compose.yml    # Qdrant + Postgres + Redis
@@ -103,8 +106,16 @@ Vector endpoints (Task 008; require Qdrant running — see below):
 - `GET /vector/points/{point_id}` — fetch a stored point's metadata.
 - `DELETE /vector/points/{point_id}` — delete a stored point.
 
-The Qdrant collection (`QDRANT_COLLECTION`, default `agentforge_chunks`) is created idempotently at
-startup (768 dims, Cosine). If Qdrant is down the API still starts; vector endpoints then return 503.
+Document endpoints (Task 009; require Qdrant + Ollama running):
+
+- `POST /documents/ingest` — chunk, embed and store a document (`text`, optional `document_id`, optional `metadata`); returns `{"document_id", "chunks", "point_ids"}`.
+- `DELETE /documents/{document_id}` — delete every chunk of a document; returns `{"document_id", "deleted"}`.
+
+Chunking is configured with `CHUNK_SIZE` / `CHUNK_OVERLAP` (defaults 800/100 characters); chunks are
+packed on word boundaries with trailing context carried forward, and each stored chunk carries
+`document_id`, `chunk_index`, `chunk_count`, `text` plus any caller metadata. The Qdrant collection
+(`QDRANT_COLLECTION`, default `agentforge_chunks`) is created idempotently at startup (768 dims, Cosine).
+If Qdrant is down the API still starts; vector and document endpoints then return 503.
 
 ### 4. Frontend (Next.js)
 
@@ -124,6 +135,7 @@ All variables are documented in `.env.example` (root) and `services/api/.env.exa
 
 - `OLLAMA_HOST`, `OLLAMA_CHAT_MODEL`, `OLLAMA_EMBED_MODEL`, `OLLAMA_EMBED_DIM` — Ollama connection + vector width
 - `QDRANT_URL`, `QDRANT_COLLECTION`, `QDRANT_TIMEOUT_SECONDS` — API → Qdrant
+- `CHUNK_SIZE`, `CHUNK_OVERLAP` — document chunking (overlap must be smaller than size)
 - `API_PORT`, `API_LOG_LEVEL`, `CORS_ORIGINS` — backend
 - `NEXT_PUBLIC_API_URL` — frontend → backend URL
 - `POSTGRES_*`, `QDRANT_*`, `REDIS_*` — infrastructure ports/credentials
@@ -146,23 +158,27 @@ cd services\api
 .\.venv\Scripts\python -m ruff check app tests
 ```
 
-The suite runs in four groups. **Always run (no services needed):** health-endpoint tests, the Ollama
-**unit** tests (`test_ollama_unit.py`), the Qdrant client unit tests (`test_qdrant_unit.py`) and the
-vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`) — all backed by
-`httpx.MockTransport`. **Conditional:** the live Ollama integration tests (`test_ollama.py`) run when
-Ollama is reachable and the models are pulled, and the live vector round-trip (`test_qdrant_live.py`)
-additionally needs Qdrant reachable; otherwise they **skip** for that honest reason.
+The suite runs in two groups. **Always run (no services needed):** health-endpoint tests, the Ollama
+**unit** tests (`test_ollama_unit.py`), the Qdrant client unit tests (`test_qdrant_unit.py`), the
+vector-store/API tests (`test_vector_store.py`, `test_vector_api.py`), the chunker tests
+(`test_chunking.py`), the ingestion-service tests (`test_ingestion.py`) and the document-API tests
+(`test_documents_api.py`) — all backed by `httpx.MockTransport`. **Conditional:** the live Ollama
+integration tests (`test_ollama.py`) run when Ollama is reachable and the models are pulled; the live
+vector round-trip (`test_qdrant_live.py`) and the live document-ingestion round-trip
+(`test_ingestion_live.py`) additionally need Qdrant reachable. Otherwise they **skip** for that honest
+reason.
 
-Latest verified live run (Task 008A, Qdrant + Ollama up): **43 passed, 0 skipped** — the 3 live Ollama
-tests and the live Qdrant round-trip all ran. Earlier, with services down (Task 008): **39 passed,
-4 skipped** (those 4 live tests skipped for that honest reason).
+Latest verified live run (Task 009, Qdrant + Ollama up): **67 passed, 0 skipped** — the live Ollama
+tests, the live Qdrant round-trip and the live document-ingestion round-trip all ran. Earlier live run
+(Task 008A, same stack): **43 passed, 0 skipped**. Earlier, with services down (Task 008): **39 passed,
+4 skipped** (the live tests skipped for that honest reason).
 
 ## Troubleshooting
 
 - **`docker compose up` fails on port bind** — another process owns the port. Check with `Get-NetTCPConnection -LocalPort <port> -State Listen`. Windows also reserves ranges (`netsh interface ipv4 show excludedportrange protocol=tcp`); pick ports outside them.
 - **`/health/ready` returns 503** — Ollama not running. Start it (`ollama serve` or launch the app).
 - **Ollama 404 on chat/embed** — model not pulled yet: `ollama pull <model>`.
-- **Vector endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`.
+- **Vector/document endpoints return 503** — Qdrant is not running (or the collection could not be created). Start it: `cd infra && docker compose up -d qdrant`. Ingestion (`/documents/ingest`) also needs Ollama for embeddings.
 - **Slow responses** — expected with large models on GTX 1650. Use the recommended 3B chat model; see `docs/TECH_STACK.md`.
 - **Out of memory** — 16 GB is tight with everything running. Stop unused containers (`docker compose stop`) when not needed.
 
