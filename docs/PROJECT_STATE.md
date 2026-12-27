@@ -153,15 +153,16 @@ at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.
 `services/api`, command `.\.venv\Scripts\python.exe -m pytest -q -rs`:
 
 ```
-85 passed in 59.29s
+86 passed in 50.68s
 ```
 
-- **85 passed, 0 skipped.** All live tests ran: the 3 live Ollama tests (`test_ollama.py`), the live
+- **86 passed, 0 skipped** (after the Task 010B prompt-hardening test was added; the pre-hardening run was
+  85 passed in 59.29s). All live tests ran: the 3 live Ollama tests (`test_ollama.py`), the live
   Qdrant round-trip (`test_qdrant_live.py`), the live document-ingestion round-trip
-  (`test_ingestion_live.py`) and the new live RAG round-trip
+  (`test_ingestion_live.py`) and the live RAG round-trip
   (`test_rag_live.py::test_rag_roundtrip`).
-- The 18 new Task 010 tests pass in isolation: `test_retrieval.py` 7, `test_rag.py` 4,
-  `test_chat_api.py` 6, `test_rag_live.py` 1.
+- The 19 new Task 010 tests: `test_retrieval.py` 7, `test_rag.py` 5 (including the prompt-injection
+  test), `test_chat_api.py` 6, `test_rag_live.py` 1.
 - `ruff check app tests` → **All checks passed!** Frontend `npm run lint` / `npx tsc --noEmit` unchanged
   by this task (backend-only change).
 
@@ -277,10 +278,11 @@ Qdrant round-trip.
 
 ## 9. Current blockers
 
-None blocking. **Task 010** (retrieval + RAG + `/chat/ask`, code + tests + docs) is complete and
-verified live, but is **uncommitted** (awaiting owner approval to commit). Task 009 (text chunking +
-document ingestion, code + tests + docs) is complete, verified live, and **pushed** (`3d9ffb7` feature +
-`e271845` docs). `qwen3:14b` (~9.3 GB, not approved) still occupies disk but was not touched.
+None blocking. **Task 010** (retrieval + RAG + `/chat/ask`, code + tests + docs, incl. the Task 010B
+prompt hardening) is complete, verified live (86 passed, 0 skipped) and **committed** as `03ad032` — not
+pushed. Task 009 (text chunking + document ingestion, code + tests + docs) is complete, verified live,
+and **pushed** (`3d9ffb7` feature + `e271845` docs). `qwen3:14b` (~9.3 GB, not approved) still occupies
+disk but was not touched.
 
 ## 10. What is implemented vs. tested vs. unverified (summary)
 
@@ -305,10 +307,12 @@ document ingestion, code + tests + docs) is complete, verified live, and **pushe
 | Vector-store docs commit | `dd397c62ca0fce7af6f8c8d2eeda0322cf13b5d4` (`docs: record verified Qdrant implementation`) |
 | Ingestion commit | `3d9ffb7a1287d025fbf0663ab5a5893a34a8e06a` (`feat(api): add text chunking and /documents endpoints`) |
 | Ingestion docs commit | `e271845af543a8203f62e5a0368cb2508aa3ed39` (`docs: record verified document ingestion implementation`) |
+| RAG commit | `03ad032c21929f9c5423b4a4517d867a680beb01` (`feat(api): add retrieval and RAG question answering`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `e271845` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `e271845` — local `main` is **1 commit ahead** (`03ad032`, **not pushed**) |
 
 The Task 008/008A/008D commits and the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits are
-**pushed** to `origin/main`. **Task 010** (retrieval + RAG + `/chat/ask`) is implemented, verified live
-(85 passed, 0 skipped) and documented, but **not yet committed** — its 14 changed files plus its doc
-updates are the current uncommitted working-tree change.
+**pushed** to `origin/main`. **Task 010** (retrieval + RAG + `/chat/ask`, incl. the Task 010B prompt
+hardening) is implemented, verified live (86 passed, 0 skipped), documented and **committed** as
+`03ad032` — **not yet pushed**. The commit-hash doc updates made after committing are the remaining
+**uncommitted documentation change**.

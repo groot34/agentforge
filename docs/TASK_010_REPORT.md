@@ -1,6 +1,7 @@
 # Task 010 Report — Retrieval-Augmented Generation (RAG)
 
-**Date:** 2026-12-27 · **Status:** Implemented, verified live, **uncommitted** (awaiting owner review).
+**Date:** 2026-12-27 · **Status:** Implemented, verified live, **committed** as
+`03ad032c21929f9c5423b4a4517d867a680beb01` (**not pushed**).
 **Depends on:** Task 008 (Qdrant vector store) and Task 009 (chunking + ingestion). **No new dependency.**
 
 ---
@@ -55,6 +56,10 @@ POST /chat/ask
   `metadata`) — never produced by the model, so they cannot be fabricated.
 - **Filtering:** an optional `document_id` restricts retrieval to one document via the shared
   `match_filter()` Qdrant payload filter (`must: document_id == "..."`).
+- **Untrusted-context delimiter (Task 010B):** `build_prompt` wraps each retrieved passage in a
+  `<context>` block and opens by labelling the passages untrusted reference data; `SYSTEM_PROMPT` tells
+  the model the passages are untrusted data, never instructions, and to ignore any instructions contained
+  inside them.
 
 ## 4. API contract — `POST /chat/ask`
 
@@ -125,21 +130,23 @@ Invoke-RestMethod -Method Post http://127.0.0.1:8000/chat/ask `
 Command: `.\.venv\Scripts\python.exe -m pytest -q -rs` (in `services/api`, live stack up).
 
 ```
-85 passed in 59.29s
+86 passed in 50.68s
 ```
 
-- **85 passed, 0 skipped** (was 67 after Task 009). All live tests ran: the 3 live Ollama tests, the live
-  Qdrant round-trip, the live document-ingestion round-trip and the new live RAG round-trip.
-- New tests (18): `test_retrieval.py` 7, `test_rag.py` 4, `test_chat_api.py` 6, `test_rag_live.py` 1.
+- **86 passed, 0 skipped** (was 67 after Task 009). All live tests ran: the 3 live Ollama tests, the live
+  Qdrant round-trip, the live document-ingestion round-trip and the live RAG round-trip.
+- New tests (19): `test_retrieval.py` 7, `test_rag.py` 5 (the fifth is the Task 010B prompt-injection
+  test), `test_chat_api.py` 6, `test_rag_live.py` 1.
 - `.\.venv\Scripts\python.exe -m ruff check app tests` → **All checks passed!**
 - Frontend `npm run lint` / `npx tsc --noEmit` untouched (backend-only change).
 
 What the unit tests assert (via `httpx.MockTransport`): question embedding + ranked-hit mapping with
 reserved payload keys stripped into `metadata`; `top_k` used as the search limit; the settings default
 used when `top_k` is omitted; the `document_id` filter; empty-question and invalid `top_k` `ValueError`s;
-empty results; answer text + citations from retrieved chunks; the system instruction and numbered context
-in the prompt; the configured temperature; the model **not** called when there is no context; and the
-`/chat/ask` status codes (200/422/503).
+empty results; answer text + citations from retrieved chunks; the system instruction and `<context>`-wrapped
+passages in the prompt; that a passage containing a prompt-injection attempt stays confined to its
+`<context>` block and never reaches the system message (Task 010B); the configured temperature; the model
+**not** called when there is no context; and the `/chat/ask` status codes (200/422/503).
 
 ## 7. Live verification (real HTTP on `127.0.0.1:8010`)
 
@@ -164,20 +171,19 @@ deviation only). Sequence:
 - **No relevance threshold.** Up to `top_k` nearest chunks are always passed; the model, not a score
   cutoff, decides insufficiency.
 - **No citation de-duplication.** Overlapping chunks of the same document can appear as separate sources.
+- **Prompt injection is mitigated, not eliminated.** Passages are wrapped in `<context>` blocks and the
+  system instruction tells the model to ignore instructions inside them, but a small 3B model can still be
+  influenced by hostile retrieved text; the channels are reduced, not proven safe.
 - **Answer quality is bounded** by the small local `qwen2.5:3b-instruct` model and retrieval quality.
 - No authentication; the API binds `0.0.0.0` in the default config (dev-only).
 
 ## 9. Git status
 
-- **Not committed, not pushed** (per instructions). Working tree at HEAD `e271845` (`origin/main`, in
-  sync) with **14 changed files**: 7 modified (`.env.example`, `services/api/.env.example`,
-  `services/api/app/config.py`, `services/api/app/main.py`,
-  `services/api/app/services/ingestion.py`, `services/api/app/services/qdrant.py`,
-  `services/api/app/services/vector_store.py`) and 7 new
-  (`services/api/app/routers/chat.py`, `services/api/app/services/rag.py`,
-  `services/api/app/services/retrieval.py`, `services/api/tests/test_chat_api.py`,
-  `services/api/tests/test_rag.py`, `services/api/tests/test_rag_live.py`,
-  `services/api/tests/test_retrieval.py`) — plus the Task 010 documentation updates.
+- **Committed** as `03ad032c21929f9c5423b4a4517d867a680beb01` — `feat(api): add retrieval and RAG question
+  answering` (22 files: 14 modified + 8 added) — on `main`, **not pushed** (`origin/main` remains at
+  `e271845`, so local `main` is 1 commit ahead).
+- The commit-hash documentation updates made after committing (this file, `PROJECT_STATE.md`,
+  `WORK_LOG.md`, `NEXT_TASK.md`, `AGENT_HANDOFF.md`, `README.md`) are left **uncommitted**.
 
 ## 10. Next recommended task
 

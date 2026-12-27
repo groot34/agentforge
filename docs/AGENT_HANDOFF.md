@@ -51,7 +51,7 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   natively on Windows at `127.0.0.1:11434`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
-- Backend tests: **85 passed, 0 skipped** (Task 010, live stack up — the live Ollama tests, the live
+- Backend tests: **86 passed, 0 skipped** (Task 010, live stack up — the live Ollama tests, the live
   Qdrant round-trip, the live document-ingestion round-trip and the live RAG round-trip all ran). When
   Ollama/Docker are down the live tests **skip** for that honest reason.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
@@ -68,12 +68,13 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   `qwen2.5:3b-instruct`, with `Citation`s built from the retrieved chunks — never fabricated) and
   `app/routers/chat.py` (`POST /chat/ask`). Top-k / temperature come from `RAG_TOP_K` (default 4) and
   `RAG_TEMPERATURE` (default 0.0). No context ⇒ a fixed "insufficient" answer, no model call.
-- **The foundation, handover, vector-store and ingestion commits are on `main` and pushed.**
-  `origin/main` is at `e271845`; commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7` and
-  `e271845` are on `https://github.com/groot34/agentforge` (public).
-- **Task 009 is committed and pushed** (`3d9ffb7` feature + `e271845` docs). **Task 010 is complete and
-  verified live but uncommitted** (its 14 code/test/doc files are the current working-tree change) — do
-  not commit or push without owner approval.
+- **The foundation, handover, vector-store, ingestion and RAG commits are on `main`.** Commits
+  `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845` and `03ad032` are on
+  `https://github.com/groot34/agentforge` (public); the last one (`03ad032`) is **not pushed yet**
+  (`origin/main` is at `e271845`).
+- **Task 009 is committed and pushed** (`3d9ffb7` feature + `e271845` docs). **Task 010 is complete,
+  verified live and committed** as `03ad032` (`feat(api): add retrieval and RAG question answering`) —
+  **not pushed**; commit-hash doc updates remain uncommitted.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -115,7 +116,7 @@ npm run dev            # http://localhost:3000
 
 ```powershell
 cd services\api
-.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 85 passed, 0 skipped
+.\.venv\Scripts\python.exe -m pytest -q          # live stack up: 86 passed, 0 skipped
 .\.venv\Scripts\python.exe -m ruff check app tests
 ```
 ```powershell
@@ -144,11 +145,11 @@ approved models are installed; they skip only for that reason.
 
 ## 8. The currently approved task
 
-Task 010 (Retrieval-Augmented Generation) is **complete and verified live** (85 passed, 0 skipped) but
-**uncommitted** — do not commit or push without owner approval. Task 009 (text chunking & document
-ingestion) is complete, verified live and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task
-(Task 011 — file-upload ingestion source), which is **proposed and awaiting owner approval**. Do not begin
-it, commit, or push until it is approved.
+Task 010 (Retrieval-Augmented Generation) is **complete, verified live (86 passed, 0 skipped) and
+committed** as `03ad032` — **not pushed**; commit-hash doc updates remain uncommitted. Task 009 (text
+chunking & document ingestion) is complete, verified live and **pushed**. See `docs/NEXT_TASK.md` for the
+next proposed task (Task 011 — file-upload ingestion source), which is **proposed and awaiting owner
+approval**. Do not begin it, commit, or push until it is approved.
 
 ## 9. How to update documentation after you finish
 

@@ -179,7 +179,7 @@ the models are pulled; the live vector round-trip (`test_qdrant_live.py`), the l
 round-trip (`test_ingestion_live.py`) and the live RAG round-trip (`test_rag_live.py`) additionally need
 Qdrant reachable. Otherwise they **skip** for that honest reason.
 
-Latest verified live run (Task 010, Qdrant + Ollama up): **85 passed, 0 skipped** — the live Ollama
+Latest verified live run (Task 010, Qdrant + Ollama up): **86 passed, 0 skipped** — the live Ollama
 tests, the live Qdrant round-trip, the live document-ingestion round-trip and the live RAG round-trip all
 ran. Earlier live run (Task 009, same stack): **67 passed, 0 skipped**. Earlier live run (Task 008A, same
 stack): **43 passed, 0 skipped**. Earlier, with services down (Task 008): **39 passed, 4 skipped** (the

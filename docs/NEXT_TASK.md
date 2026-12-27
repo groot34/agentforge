@@ -1,9 +1,10 @@
 # Next Task — Task 011: File-upload ingestion source
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
-Task 010 (retrieval + RAG + `POST /chat/ask`) is complete and **verified live** (85 passed, 0 skipped) but
-is **uncommitted** — do not commit or push. Task 009 (text chunking & document ingestion) is complete,
-verified live, and **pushed** (`3d9ffb7` feature + `e271845` docs).
+Task 010 (retrieval + RAG + `POST /chat/ask`) is complete, **verified live** (86 passed, 0 skipped) and
+**committed** as `03ad032` (**not pushed**); commit-hash doc updates remain uncommitted. Task 009 (text
+chunking & document ingestion) is complete, verified live, and **pushed** (`3d9ffb7` feature + `e271845`
+docs).
 
 ---
 

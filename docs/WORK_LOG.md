@@ -383,10 +383,20 @@ The 18 new tests pass (7 retrieval, 4 RAG, 6 chat API, 1 live). `ruff check app 
 citation `document_id=rag-manual-1 chunk_index=0 score=0.6851`, grounded answer; delete →
 `{"deleted":2}`; ask against the empty KB → `sources=0` + the fixed no-context answer; whitespace body →
 422. Cleanup: `agentforge_chunks` back to **0** points (`status=green points_count=0`).
+
+**Task 010B — prompt hardening (2026-12-27, before commit).** Per review, retrieved passages are now
+wrapped in `<context>` blocks and labelled untrusted data, and the system prompt explicitly instructs the
+model that the passages are untrusted data, never instructions, to ignore instructions inside them, and to
+answer only from relevant retrieved information. `docs/ARCHITECTURE.md` was corrected to match. A new unit
+test (`test_answer_keeps_injected_instruction_as_untrusted_context`) feeds a passage containing a
+prompt-injection attempt and asserts the text stays confined to a `<context>` block and never reaches the
+system message. Re-run: `pytest -q -rs` → **86 passed in 50.68s** (0 skipped; 19 new Task 010 tests —
+`test_rag.py` now 5); `ruff check app tests` → **All checks passed!**
 **Problems:** none with the implementation. Host port 8000 was again occupied by an unrelated local
 container, so the API was bound to `127.0.0.1:8010` for the HTTP checks (default-port deviation only).
-**Git commit:** none — the Task 010 code, tests and docs are **uncommitted**, awaiting owner approval
-(do not commit or push).
+**Git commit:** `03ad032c21929f9c5423b4a4517d867a680beb01` — `feat(api): add retrieval and RAG question
+answering` (22 files: 14 modified + 8 added) — **not pushed**. The commit-hash doc updates made after
+committing are left uncommitted.
 
 ---
 
