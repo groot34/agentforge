@@ -1,7 +1,8 @@
 # Task 019 — PostgreSQL Metadata Layer: Audit and Foundation
 
 **Date:** 2026-12-27
-**Status:** Implemented (foundation only) — **not committed** (awaiting owner review).
+**Status:** Implemented (foundation only) — **reviewed, committed and pushed** (`d1b9fca` feature +
+`050d5ed` docs).
 **Scope delivered:** architecture audit, minimal schema design and an implemented, tested PostgreSQL
 metadata **foundation**. Wiring ingestion to write metadata is deliberately **out of scope** for this
 task and is documented below as the remaining work.
@@ -302,6 +303,11 @@ run). They were run and passed with the DSN above; see the `354 passed` result.
 
 ## 10. Git status (this task)
 
-Not committed. `git status --short` before this doc update shows the five modified and four new
-`services/api` files listed in §8 (plus the Task 019 docs). No staging, commit or push was performed;
-Task 020 was not started.
+**Published.** Task 019 was committed and pushed to `main` in two commits:
+- `d1b9fca` — `feat(db): add PostgreSQL metadata foundation` (9 files: implementation + tests).
+- `050d5ed` — `docs: record Task 019 metadata foundation` (8 documentation files).
+
+The push (`554c9f9..050d5ed  main -> main`) left the working tree **clean** and `main` **in sync** with
+`origin/main`. This publication is recorded across the docs by a follow-up
+`docs: record Task 019 publication state` commit (see `docs/PROJECT_STATE.md` §11). No destructive Git
+operation (reset/clean/stash/force-push) was used; Task 020 was not started.

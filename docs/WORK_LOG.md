@@ -1251,8 +1251,12 @@ and transaction/rollback were verified directly against the container (not mocke
 **Problems:** two Ruff findings (UP037 quoted annotations, PYI034 `__aenter__` return type) — fixed; an
 inline `python -c` schema-introspection one-liner was mis-parsed by PowerShell — replaced with a temporary
 `.py` script. No behavioural or data-loss issues.
-**Git commit:** **none** — Task 019 is implemented and tested but **not** staged, committed or pushed
-(awaiting owner review), per the task's Step 8 instruction.
+**Git commit:** published after owner review — `d1b9fca` (`feat(db): add PostgreSQL metadata foundation`,
+9 files: implementation + tests) + `050d5ed` (`docs: record Task 019 metadata foundation`, 8 docs files),
+pushed to `origin/main` (`554c9f9..050d5ed  main -> main`). A follow-up
+`docs: record Task 019 publication state` commit records the publication. The metadata store remains a
+**tested foundation, not yet wired into runtime ingestion** (no backfill, no Alembic) — that is the
+proposed Task 020.
 
 ---
 

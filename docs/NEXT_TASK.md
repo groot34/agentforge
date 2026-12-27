@@ -1,11 +1,12 @@
 # Next Task — Task 020: proposed (awaiting owner approval)
 
-**Status:** No task is approved to execute right now. **Task 019 is implemented but *not committed*** and
-is **awaiting owner review**. The candidate below is a **proposal only** and requires explicit owner
-approval before any work begins.
+**Status:** No task is approved to execute right now. **Task 019 is implemented, tested, reviewed,
+committed and pushed** (`d1b9fca` feature + `050d5ed` docs). The candidate below is a **proposal only**
+and requires explicit owner approval before any work begins.
 
-**Task 019** (PostgreSQL metadata layer — audit + foundation) is **implemented and tested, not yet
-reviewed, committed or pushed**. It added the first PostgreSQL client: `app/db.py` (async engine/session
+**Task 019** (PostgreSQL metadata layer — audit + foundation) is **implemented, tested, reviewed,
+committed and pushed** (`d1b9fca` feature + `050d5ed` docs; local `main` in sync with `origin/main`). It
+added the first PostgreSQL client: `app/db.py` (async engine/session
 lifecycle, `init_models`, `ping_database`, `DatabaseError`), `app/models.py` (`documents`,
 `ingestion_jobs`), `app/services/metadata.py` (a transactional `MetadataStore`), config
 (`db_connect_timeout_seconds`, optional `database_url`), lifespan wiring in `app/main.py`, an **optional**
@@ -30,10 +31,10 @@ are all complete, verified live and **published**.
 
 ## Recall — what the owner must decide
 
-1. **Review Task 019** — it is implemented and tested but **uncommitted** (awaiting review). If it is
-   accepted, it needs a commit + push before Task 020 begins.
-2. **Approve the next task.** Local `main` is at `554c9f9`; the Task 019 working tree contains the new
-   and modified `services/api` files plus the Task 019 docs. Pick the candidate below (or a different
+1. **Task 019 is published** — implemented, tested, reviewed, committed and pushed (`d1b9fca` feature +
+   `050d5ed` docs); local `main` is in sync with `origin/main` and the working tree was clean after
+   publication. No further action is needed on it.
+2. **Approve the next task.** Local `main` is at `050d5ed`. Pick the candidate below (or a different
    task).
 
 ---
@@ -86,9 +87,10 @@ Lower value than A–C.
 
 ## Dependencies & blockers
 
-- **Blocked on:** owner review of Task 019 (uncommitted) and approval of the next task.
+- **Blocked on:** owner approval of the next task (Task 019 is implemented, tested, reviewed, committed
+  and pushed — nothing is pending on it).
 - A live check needs the running stack (API + Qdrant + Ollama, plus a worker + Redis for job paths); the
   metadata live tests additionally need a Postgres DSN (`AGENTFORGE_TEST_DATABASE_URL`). The build/type
   checks need no services.
-- Candidate A additionally needs the Task 019 changes committed first and, if the schema changes on a
-  populated database, an approved `alembic` dependency.
+- Candidate A's Task 019 dependency is **satisfied** (the foundation is committed and pushed); it would
+  additionally need an approved `alembic` dependency if the schema changes on a populated database.

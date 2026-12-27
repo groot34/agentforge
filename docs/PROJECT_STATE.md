@@ -9,9 +9,9 @@ transactional `MetadataStore` (`app/services/metadata.py`), an **optional** Post
 tests. Two dependencies added (`sqlalchemy[asyncio]` 2.1.10 + `asyncpg` 0.32.0), justified in
 `DECISIONS.md`. Backend `pytest` **346 passed, 8 skipped** (no test DSN) / **354 passed, 0 skipped**
 (with the live Postgres DSN); Ruff clean. Live Postgres **16.14** connectivity, schema, CRUD and
-transaction/rollback verified. Task 019 is **implemented and tested but NOT committed** (awaiting
-review); the metadata store is **not yet wired into ingestion**. Task 018 is committed and pushed at
-`554c9f9`.)
+transaction/rollback verified. Task 019 is **implemented, tested, reviewed, committed and pushed**
+(`d1b9fca` feature + `050d5ed` docs); the metadata store is **not yet wired into ingestion**. Task 018
+remains published at `554c9f9`.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -1034,9 +1034,11 @@ approved) still occupies disk but was not touched.
 | Task 018 feature commit | `7bf8395` (`feat(rag): add configurable retrieval relevance threshold`) |
 | Task 018 docs commit | `3062d4a` (`docs: record Task 018 retrieval quality evaluation`) |
 | Task 018 publication sync commit | `554c9f9` (`docs: record Task 018 publication state`) |
+| Task 019 feature commit | `d1b9fca` (`feat(db): add PostgreSQL metadata foundation`) |
+| Task 019 docs commit | `050d5ed` (`docs: record Task 019 metadata foundation`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `554c9f9` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **Task 019 uncommitted** — five modified (`services/api/app/config.py`, `services/api/app/main.py`, `services/api/app/routers/health.py`, `services/api/pyproject.toml`, `services/api/tests/test_health.py`) and four new (`services/api/app/db.py`, `services/api/app/models.py`, `services/api/app/services/metadata.py`, `services/api/tests/test_metadata.py`) files, plus the Task 019 documentation edits. **Nothing staged, committed or pushed** (awaiting owner review). |
+| Remote HEAD | `050d5ed` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **clean** — Task 019 is committed and pushed (`d1b9fca` feature + `050d5ed` docs), plus this publication-state docs commit; no uncommitted changes |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -1068,8 +1070,10 @@ the last commit on `origin/main`. **Task 019** (PostgreSQL metadata layer — au
 optional async engine/session lifecycle `app/db.py`, the `documents`/`ingestion_jobs` models
 `app/models.py`, the transactional `MetadataStore` `app/services/metadata.py`, the lifespan wiring, the
 optional `postgres` readiness check, and `services/api/tests/test_metadata.py` + readiness tests, plus the
-`sqlalchemy[asyncio]` 2.1.10 + `asyncpg` 0.32.0 dependencies) is **implemented and tested but NOT
-committed** — 346 passed / 8 skipped with no test DSN, 354 passed / 0 skipped against the live Postgres
-DSN, Ruff clean, live Postgres 16.14 verified. Remote HEAD is `554c9f9`; local `main` matches it and the
-Task 019 working tree is **uncommitted**, awaiting review. Do **not** stage, commit or push until the
-owner approves.
+`sqlalchemy[asyncio]` 2.1.10 + `asyncpg` 0.32.0 dependencies) is **implemented, tested, reviewed,
+committed and pushed** (`d1b9fca` feature + `050d5ed` docs) — 346 passed / 8 skipped with no test DSN,
+354 passed / 0 skipped against the live Postgres DSN, Ruff clean, live Postgres 16.14 verified. The
+metadata store remains a **tested foundation, not yet wired into runtime ingestion** (no backfill, no
+Alembic); that remaining work is the proposed Task 020. Remote HEAD is `050d5ed`; local `main` is **in
+sync** with `origin/main` and the working tree was **clean** after publication. Task 020 remains a
+**proposal** awaiting owner approval.
