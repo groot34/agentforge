@@ -29,7 +29,12 @@ per-dependency status and a bounded timeout, reusing `QdrantClient.is_ready`; `G
 dependency-free liveness probe) and **Task 015** (asynchronous ingestion: a dedicated **ARQ worker** on the
 existing Redis runs **URL** and **GitHub** ingestion as background jobs submitted at
 `POST /jobs/ingest/url` / `POST /jobs/ingest/github` and polled at `GET /jobs/{job_id}`; the worker reuses
-the same `IngestionService` via `app/services/ingest_tasks.py`; `/health/ready` also probes Redis).
+the same `IngestionService` via `app/services/ingest_tasks.py`; `/health/ready` also probes Redis) and
+**Task 016** (the first frontend product surface: a typed backend API client `apps/web/lib/api.ts`, an
+ingestion form for pasted text / file / URL / GitHub, and a job-status panel + 2 s polling hook
+`apps/web/lib/use-job-poll.ts` that follows a queued URL/GitHub job to a terminal state — implemented,
+checked by lint + type-check + production build, and **verified live** against a real backend on
+`127.0.0.1:8001` by a final reliability review; **not yet committed**).
 Multi-page crawling and async ingestion for raw text/uploaded files have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
@@ -142,14 +147,28 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   is a separate process** (`python -m arq app.worker.WorkerSettings` in `services/api`) — start it next to
   the API; a queued job does not run without it. `REDIS_URL` must be `redis://127.0.0.1:6379/0` (not
   `localhost`) on Windows.
+- **A first frontend ingestion UI exists** (Task 016, implemented, checked and **verified live**, but **not**
+  committed): `apps/web/lib/api.ts` is the single typed backend client (base URL from
+  `NEXT_PUBLIC_API_URL`, error normalisation, timeouts, `AbortSignal`); `apps/web/components/ingest-form.tsx`
+  offers four sources (paste text / file upload → synchronous endpoints; URL / GitHub → async job endpoints);
+  `apps/web/components/job-status.tsx` + `apps/web/lib/use-job-poll.ts` poll `GET /jobs/{job_id}` every 2 s,
+  stop on a terminal state / 404 / network error / unmount, and never claim `complete` before the backend
+  does. A final reliability review exercised the **real** `api.ts` functions (compiled with `tsc` and run
+  under Node) against a live backend on `127.0.0.1:8001` — text ingest, file upload, a URL job and a GitHub
+  job all reached a terminal state, and `404`/`422` responses were parsed correctly; **no frontend defect
+  found**. There is **no frontend test framework** in the repo — there are no automated frontend tests; the
+  UI is additionally checked by `npm run lint`, `npx tsc --noEmit` and `npm run build`.
 - **The foundation, handover, vector-store, ingestion, RAG, GitHub, readiness and jobs commits are on
   `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`, `03ad032`, `7f44cab`,
-  `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`, `d563635`, `13a7709`, `17e985a` and
-  `3036cdf` are on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with
-  `origin/main` (remote HEAD `3036cdf`).
+  `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`, `d563635`, `13a7709`, `17e985a`,
+  `3036cdf` and `0e11be9` are on `https://github.com/groot34/agentforge` (public); local `main` is **in
+  sync** with `origin/main` (remote HEAD `0e11be9`). **Task 016's frontend changes are implemented but still
+  uncommitted** — the working tree is dirty pending owner review.
 - **Tasks 009–015 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
-  `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`). **Task 015 is
-  complete, reviewed, verified live and published** (the workspace is clean).
+  `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`, plus the Task 015
+  publication-state commit `0e11be9`). **Task 015 is complete, reviewed, verified live and published.**
+  **Task 016 is implemented, checked (lint + type-check + build) and verified live but uncommitted** —
+  owner review pending.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -194,6 +213,9 @@ npm install
 # create .env.local with NEXT_PUBLIC_API_URL=http://localhost:8000
 npm run dev            # http://localhost:3000
 ```
+The landing page hosts the **Task 016 ingestion UI** (a four-method form + a job-status panel) below the
+hero; it calls the backend through `apps/web/lib/api.ts` using `NEXT_PUBLIC_API_URL`. Because the form calls
+the API from the browser, the backend's `CORS` setting must allow the web origin for a live check.
 
 **Ollama (native):** must be running for `/health/ready` and any model call. **Qdrant** (Docker) must also
 be running for `/health/ready`; readiness is 503 if either is unavailable.
@@ -235,8 +257,17 @@ only for that reason.
 
 ## 8. The currently approved task
 
-**No task is currently approved to execute.** Task 015 (asynchronous ingestion via an ARQ/Redis job queue:
-the worker `app/worker.py`, the shared `app/services/ingest_tasks.py` composition, the queue wrapper
+**No task is currently approved to execute.** **Task 016** (frontend ingestion + job-status UI: the typed
+API client `apps/web/lib/api.ts`, the polling hook `apps/web/lib/use-job-poll.ts`, the ingestion form
+`apps/web/components/ingest-form.tsx` and the job-status panel `apps/web/components/job-status.tsx`,
+composed into `apps/web/app/page.tsx`) is **implemented, checked** (`npm run lint` + `npx tsc --noEmit`
+clean, `npm run build` succeeded, SSR HTTP 200) **and verified live** — a final reliability review ran the
+**real** `api.ts` functions (compiled with `tsc`, run under Node) against a live backend on
+`127.0.0.1:8001` (API + ARQ worker + Redis + Qdrant + Ollama); text ingest, file upload, a URL job and a
+GitHub job all reached a terminal state and `404`/`422` were parsed correctly, with **no frontend defect
+found**. Task 016 is still **uncommitted** — owner review pending. Task 015 (asynchronous ingestion via an
+ARQ/Redis job queue: the worker
+`app/worker.py`, the shared `app/services/ingest_tasks.py` composition, the queue wrapper
 `app/services/queue.py`, the `/jobs/*` API `app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`, the
 Redis readiness check and the `arq`+`redis` dependency, plus the Windows `localhost`→`127.0.0.1` Redis
 default fix, plus its post-implementation reliability review) is **complete, reviewed and verified live
@@ -249,9 +280,9 @@ verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`).
 an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 (file-upload ingestion, incl.
 the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
 `7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
-and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (**Task 016 — frontend ingestion +
-job-status UI**), which is **proposed and awaiting owner approval**. Do not begin a new task, commit, or
-push until the owner approves.
+and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (**Task 017 — search/ask UI surface**),
+which is **proposed and awaiting owner approval**. Do not begin a new task, commit, or push until the owner
+approves.
 
 ## 9. How to update documentation after you finish
 

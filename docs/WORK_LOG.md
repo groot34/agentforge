@@ -914,4 +914,89 @@ behind 0; `origin/main` HEAD was exactly `13a7709`), so no force-push/rebase/his
 
 ---
 
+## Task 016 — Frontend ingestion + job-status UI
+
+**Date:** 2026-12-27
+**Work completed:** Built the first user-facing ingestion surface in the existing Next.js frontend
+(`apps/web`), extending the landing page rather than rewriting it. Added a **typed backend client**
+(`apps/web/lib/api.ts`) that owns the single base URL (`NEXT_PUBLIC_API_URL`, `http://localhost:8000`
+fallback) and wraps the synchronous text/file endpoints (`POST /documents/ingest`,
+`POST /documents/upload`) and the asynchronous job endpoints (`POST /jobs/ingest/url`,
+`POST /jobs/ingest/github`, `GET /jobs/{job_id}`); it normalises FastAPI error bodies (string `detail`
+and the validation-error list) into one message, applies per-request timeouts, and maps
+network/timeout failures to `ApiError`. Added a polling hook (`apps/web/lib/use-job-poll.ts`) that polls
+`GET /jobs/{job_id}` every 2 s, **stops** on `complete`/`failed`/`404`/transport-error, never overlaps
+requests (in-flight guard), aborts and clears on unmount, treats a `404` as distinct from a failed job,
+and exposes `retry()`. Added `components/ingest-form.tsx` (method tabs URL / GitHub / File / Paste text,
+per-method fields incl. optional GitHub `ref`, client-side validation, submit with loading state, inline
+success/error) and `components/job-status.tsx` (live status pill, spinner while queued/running, result
+summary on complete, safe failure reason on failed, distinct expired message, "Ingest another source"
+reset). Composed both into `app/page.tsx` and consolidated the API base URL by importing it into the
+existing `components/backend-status.tsx` (removing the duplicated literal).
+**Files created:** `apps/web/lib/api.ts`, `apps/web/lib/use-job-poll.ts`,
+`apps/web/components/ingest-form.tsx`, `apps/web/components/job-status.tsx`.
+**Files modified:** `apps/web/app/page.tsx` (new ingestion section + header/layout tweak),
+`apps/web/components/backend-status.tsx` (import shared `API_URL`), `README.md`, `docs/PROJECT_STATE.md`,
+`docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:** `npx tsc --noEmit`; `npm run lint`; `npm run build`; `npm run start -- -p 3100`
+then `Invoke-WebRequest http://localhost:3100/`; `git status --short` / `git diff`.
+**Tests and results:** `npm run lint` → **clean (0 problems)**; `npx tsc --noEmit` → **clean**;
+`npm run build` → **succeeded** (Next.js 16.5.1 Turbopack; route `/` prerendered static). Built app served
+via `next start` returned **HTTP 200** and the HTML contained the new ingestion section, all four method
+tabs and the submit button. **No frontend test framework exists** (adding one is a new dependency needing
+approval), so no automated frontend unit tests were added; the polling/error logic was verified by
+inspection and the type-checker, and the asynchronous flow was **not** exercised end to end against a live
+backend (see Problems). No backend code changed, so `pytest`/`ruff` were unaffected.
+**Problems:** the AgentForge API was **not running** on this machine — host port 8000 was owned by an
+unrelated service (`sentinel`), so a live submit → poll run against the real backend was not performed;
+this is recorded as an honest limitation, not a pass. No new frontend dependency and no paid service were
+introduced.
+**Git commit:** none — no commit and no push (owner review pending). Task 015 remains the last published
+state (`17e985a` feature + `3036cdf` docs; HEAD `0e11be9`).
+
+---
+
+## Task 016 — Final reliability + live-integration review
+
+**Date:** 2026-12-27
+**Work completed:** An independent reliability review of the Task 016 frontend. The four Task 016 files were
+re-read against the actual backend and the **real** client was then exercised end to end. Because host port
+8000 is owned by the unrelated `sentinel` service (left untouched), the API was started on `127.0.0.1:8001`
+(uvicorn) with the ARQ worker (`.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings`); Redis, Qdrant
+and Ollama were already up. `apps/web/lib/api.ts` was compiled with `tsc` into a temporary directory
+**outside the repo** and driven by a Node script with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8001` (only the
+base URL was overridden; no committed config, no secret).
+**API contract verification (source + live):** `POST /documents/ingest` → 201 `{document_id, chunks,
+point_ids}`; `POST /documents/upload` (multipart `file` + optional `document_id`) → 201;
+`POST /jobs/ingest/url` (`url`, `document_id`, `metadata`) → 202 `{job_id, status:"queued", deduplicated}`;
+`POST /jobs/ingest/github` (`repository_url`, `ref`, `document_id`, `metadata`) → 202; `GET /jobs/{job_id}`
+→ `{job_id, status, result, error}` with 404 `{"detail":"job not found or result expired"}` for unknown/expired.
+All four frontend calls send exactly these fields; both the FastAPI `422` `detail` list and the `404` string
+are parsed by `readErrorMessage`.
+**Live results (verbatim, real `api.ts` functions):** text ingest → `t016-lib-text` (1 chunk); upload →
+`t016-lib-file` (1 chunk); URL job → `complete` (`document_id=32cc42e4-…`, 1 chunk); GitHub job
+(`octocat/Spoon-Knife`) → `complete` (3 files processed, 3 chunks); `getJobStatus("…missing")` → `ApiError`
+status `404`; `submitUrlJob("   ")` → `ApiError` status `422` message "String should have at least 1
+character". Raw HTTP: `/health` → 200 `{"status":"ok"}`; `/health/ready` → 200 with `ollama`/`qdrant`/`redis`
+all `ok`; CORS allows `http://localhost:3000`; a URL that 404s upstream was retried 3× and ended
+`failed`/`error="job failed"`; re-submitting an identical job body returned the same id with
+`deduplicated:true`.
+**Findings:** **no genuine defect in the Task 016 frontend code** — the typed client, polling hook, form and
+status panel all match the backend contracts. Two out-of-scope **backend** observations were recorded in
+`docs/PROJECT_STATE.md` §8: (a) `DELETE /documents/{document_id}` cannot address an id containing `/` (a
+GitHub file id), so those test points were removed directly in Qdrant; (b) an upstream-4xx URL surfaces as a
+generic `failed` job (Task 015 behaviour). No code was changed (there was nothing to fix); the only edits
+were documentation.
+**Cleanup:** all test documents/vectors removed — `agentforge_chunks` returned to **0 points** (8 test
+points before); the temporary build directory deleted; the `:8001` API/worker stopped (port released). The
+`sentinel` service on `:8000` was never touched.
+**Regression checks:** `npm run lint` → clean; `npx tsc --noEmit` → clean; `npm run build` → succeeded
+(Next.js 16.5.1 Turbopack). No backend source changed, so `pytest`/`ruff` were not re-run (unchanged from
+Task 015's **323 passed, 0 skipped**).
+**Problems:** none blocking. The live run used a single transient API/worker on `:8001`; no pre-test baseline
+count for `agentforge_chunks` was captured (all 8 pre-cleanup points matched the review's test ids).
+**Git commit:** none — no commit and no push (owner review pending). HEAD remains `0e11be9`.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*

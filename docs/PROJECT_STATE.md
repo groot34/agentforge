@@ -1,7 +1,13 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 015 — asynchronous ingestion via ARQ/Redis: dedicated worker, `/jobs/*` submit + status endpoints, Redis readiness check, `arq`+`redis` dependency; **committed + pushed** — `17e985a` feature + `3036cdf` docs, HEAD `3036cdf`; includes a post-implementation reliability review that fixed a zero-progress GitHub false-`complete`, suite now 323 passed).
+**Last updated:** 2026-12-27 (Task 016 **final reliability + live-integration review** — the four frontend
+sources and the job-polling path were exercised end to end against the real backend (API on
+`127.0.0.1:8001`, ARQ worker, Redis + Qdrant + Ollama) by calling the **actual** `apps/web/lib/api.ts`
+functions: text ingest, file upload, URL job, GitHub job, and `404`/`422` error parsing all verified live;
+**no frontend defect found**; `npm run lint` + `npx tsc --noEmit` clean and `npm run build` succeeded.
+Task 016 remains **not committed** — owner review pending. Last published state is Task 015:
+`17e985a` feature + `3036cdf` + `0e11be9` docs, remote HEAD `0e11be9`.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -42,7 +48,15 @@ validate a request, enqueue it with a deterministic dedupe job id and return **2
 `GET /jobs/{job_id}` reports `queued`/`running`/`complete`/`failed`/`not_found` with a sanitised result or
 error; `/health/ready` now also probes Redis (the broker). The synchronous `/documents/*` endpoints are
 unchanged. Uploaded file bytes and raw text are **not** queued (uploads stay synchronous), and multi-page
-crawling has **not** started.
+crawling has **not** started. **Task 016** adds the first user-facing product surface: the Next.js frontend
+gains a typed backend client (`apps/web/lib/api.ts`), an ingestion form for all four sources (text/file →
+synchronous endpoints; URL/GitHub → asynchronous job endpoints) with client-side validation and inline
+error/success feedback, and a job-status panel that polls `GET /jobs/{job_id}` until a terminal state. A
+Task 016 **final reliability + live-integration review** (same day) then exercised all four sources and the
+polling path end to end against the real backend (API on `127.0.0.1:8001` + a real ARQ worker + Redis/
+Qdrant/Ollama) by calling the real `apps/web/lib/api.ts` functions; every request/response contract matched
+the backend exactly, **no frontend defect was found**, and the test documents/vectors were removed
+afterwards (collection returned to 0 points). No backend behaviour changed.
 
 Tasks 006 (GitHub baseline & repository preparation), 007 (initial commit & push), the
 push-the-documentation-commit task and Tasks 008/008A/008D/009/010 (Qdrant, ingestion, RAG: feature +
@@ -88,6 +102,9 @@ Colab/Kaggle notebooks). See `README.md`, `docs/ROADMAP.md` and `docs/DECISIONS.
 | Backend | Redis/ARQ pool (`app/clients.py`): `build_redis_settings`, `create_redis_pool`, `get_redis_pool` | Implemented, **Verified live** (Task 015) |
 | Backend | Filtered vector search (`QdrantClient.search(query_filter=...)`, shared `match_filter`) | Implemented, Tested (unit) |
 | Frontend | Next.js landing page + backend status indicator | Implemented, Tested (lint + typecheck) |
+| Frontend | Typed backend API client (`apps/web/lib/api.ts`): sync + async endpoints, error normalisation, timeouts | Implemented, Tested (typecheck + build) + **Verified live** (Task 016 review — all five calls run against the real API) |
+| Frontend | Ingestion form (URL / GitHub / File / Paste text) with validation + inline feedback (`components/ingest-form.tsx`) | Implemented, **Verified live** (Task 016 review — text + upload 201, URL + GitHub 202 → job complete) |
+| Frontend | Job-status panel + polling hook (`components/job-status.tsx`, `lib/use-job-poll.ts`): poll to terminal, no overlap, stop on unmount, 404/expired + network errors | Implemented, **Verified live** (Task 016 review — a real job polled to terminal; 404/422 error body parsing verified). No automated frontend test (no framework) |
 | Infra | Qdrant + PostgreSQL 16 + Redis 7 via Docker Compose | Implemented, running (healthy) |
 | Infra | Qdrant 768-dim cosine collection (create/insert/search) | Verified live (Task 005 REST; Task 008A through the app) |
 | Infra | Collection bootstrap on startup (768 dims, Cosine, idempotent) | Implemented; **Verified live** (Task 008A created `agentforge_chunks` 768/Cosine); best-effort when Qdrant is down |
@@ -102,8 +119,14 @@ AgentForge/
 ├── .env.example
 ├── apps/
 │   └── web/                      # Next.js 16.5.1 (App Router), React 19, TS, Tailwind v4
-│       ├── app/                  # layout.tsx, page.tsx, globals.css
-│       ├── components/backend-status.tsx
+│       ├── app/                  # layout.tsx, page.tsx (landing + ingestion section), globals.css
+│       ├── components/
+│       │   ├── backend-status.tsx  # /health indicator (imports API_URL from lib/api)
+│       │   ├── ingest-form.tsx     # four-method ingestion form (Task 016)
+│       │   └── job-status.tsx      # job-status panel (Task 016)
+│       ├── lib/
+│       │   ├── api.ts              # typed backend API client (Task 016)
+│       │   └── use-job-poll.ts     # 2 s job-polling hook (Task 016)
 │       ├── next.config.ts, tsconfig.json, eslint.config.mjs, package.json, package-lock.json
 │       ├── AGENTS.md             # auto-generated Next.js note
 │       └── .env.local            # gitignored
@@ -213,6 +236,80 @@ infrastructure — run them manually. (Note: host port 8000 was occupied by an u
 at Task 008A, so the API was bound to `127.0.0.1:8010` for the live HTTP checks.)
 
 ## 7. Verified test results
+
+### Live integration + reliability review — Task 016, 2026-12-27 (API on :8001, worker, Redis/Qdrant/Ollama up)
+
+A final reliability review exercised the **real** `apps/web/lib/api.ts` functions against a live AgentForge
+backend. Because host port 8000 is owned by the unrelated `sentinel` service (left untouched), the API was
+started on `127.0.0.1:8001` (uvicorn) alongside the ARQ worker
+(`.\.venv\Scripts\python.exe -m arq app.worker.WorkerSettings`); Redis, Qdrant and Ollama were already up.
+`api.ts` was compiled with `tsc` to a temporary directory **outside the repo** and driven by a Node script
+with `NEXT_PUBLIC_API_URL=http://127.0.0.1:8001` — the module under test is the real one; only the base URL
+was overridden (no committed config, no secret). Verbatim output:
+
+```
+API_URL = http://127.0.0.1:8001
+ingestText -> {"document_id":"t016-lib-text","chunks":1,"point_ids":["b80912a6-..."]}
+ingestFile -> {"document_id":"t016-lib-file","chunks":1,"point_ids":["cb05cd7a-..."]}
+submitUrlJob -> {"job_id":"ingest_url:4bc2d8d4...","status":"queued","deduplicated":true}
+   url poll 1: status=complete
+url final -> {"job_id":"ingest_url:4bc2d8d4...","status":"complete","result":{"status":"complete","source":"url","document_id":"32cc42e4-...","chunks":1},"error":null}
+submitGithubJob -> {"job_id":"ingest_github:0e4b5c13...","status":"queued","deduplicated":true}
+   github poll 1: status=complete
+github final -> {"job_id":"ingest_github:0e4b5c13...","status":"complete","result":{"status":"complete","source":"github","repository_url":"https://github.com/octocat/Spoon-Knife","files_selected":3,"files_processed":3,"files_skipped":0,"files_failed":0,"total_chunks":3},"error":null}
+getJobStatus(missing) -> ApiError? true status= 404 msg= job not found or result expired
+submitUrlJob(blank) -> ApiError? true status= 422 msg= String should have at least 1 character
+```
+
+- **API contracts — all four sources matched** (verified against the real FastAPI source, then live):
+  `POST /documents/ingest` → 201 `{document_id, chunks, point_ids}`; `POST /documents/upload` (multipart
+  `file` + optional `document_id`) → 201; `POST /jobs/ingest/url` `{url, document_id, metadata}` → 202
+  `{job_id, status:"queued", deduplicated}`; `POST /jobs/ingest/github`
+  `{repository_url, ref, document_id, metadata}` → 202; `GET /jobs/{job_id}` → `{job_id, status, result,
+  error}`; unknown/expired → 404 `{"detail":"job not found or result expired"}`; and a `422` validation body
+  (FastAPI's `detail` list) is parsed by `readErrorMessage` into the message shown above.
+- **Health/readiness (raw HTTP):** `GET /health` → 200 `{"status":"ok"}`; `GET /health/ready` → 200
+  `{"status":"ready","checks":{"ollama":"ok","qdrant":"ok","redis":"ok"}}`. CORS preflight and the actual
+  request both returned `access-control-allow-origin: http://localhost:3000`.
+- **Failure state (raw HTTP):** a URL that 404s upstream was queued, retried 3× (worker log
+  `↻ retrying job in 5.00s` … `! max retries 3 exceeded`) and ended `status=failed`, `error="job failed"`
+  (the backend's sanitised message — `url_fetch` maps any non-2xx to 502, which the worker retries). The
+  frontend renders this as a `Failed` panel; the generic text is the backend's deliberate sanitisation, not
+  a UI defect.
+- **Dedupe:** re-submitting an identical `POST /jobs/ingest/url` body returned the same job id with
+  `"deduplicated": true`.
+- **Findings:** **no genuine defect in the Task 016 frontend code** — the client, polling hook, form and
+  status panel match the backend contracts exactly (see §8 for two **backend** observations recorded as
+  out-of-scope limitations).
+- **Cleanup:** every test document (text, upload, URL job doc `32cc42e4-…`, and the three
+  `github:octocat/Spoon-Knife:*` files) was deleted — `agentforge_chunks` returned to **0 points** (8 test
+  points were present before cleanup) and the temporary build directory was removed. The temporary
+  API/worker on `:8001` were stopped (port released); `sentinel` on `:8000` was never touched.
+- **Honesty note:** no pre-test baseline count for `agentforge_chunks` was captured before the run, but all
+  8 points present before cleanup matched the review's test document ids exactly, and the collection is now
+  empty.
+
+### Frontend checks — Task 016, 2026-12-27 (original run, no backend running)
+
+`apps/web`, commands run in this order:
+
+```
+npm run lint        -> clean (0 errors, 0 warnings)
+npx tsc --noEmit    -> clean (exit 0)
+npm run build       -> succeeded (Next.js 16.5.1 Turbopack; route "/" prerendered static)
+npm run start -- -p 3100 ; GET http://localhost:3100/ -> HTTP 200 (length 17629; "ingest a source",
+  "Queue ingestion job", "GitHub repo", "Paste text" all present in the SSR HTML)
+```
+
+- **The live backend flow was NOT exercised in this original run.** Host port 8000 was occupied by an
+  unrelated local service (`sentinel`), so the AgentForge API could not be started on the default port.
+  This was **resolved the same day** by the live-integration review above (API on `127.0.0.1:8001`), where
+  every frontend source and the job polling were verified end to end against the real backend.
+- There is **no frontend unit-test framework** in the repository, so — per `AGENTS.md` §9 and the Task 016
+  brief — none was introduced silently. Polling, validation and error handling are covered by **inspection
+  and type-checking only**, not automated frontend tests.
+- No backend code changed for Task 016; the backend `pytest`/`ruff` results are therefore unchanged
+  (latest live run: **323 passed, 0 skipped** — see Task 015 below).
 
 ### Live run — Task 015, 2026-12-27 (Redis + Qdrant + Ollama up)
 
@@ -595,10 +692,31 @@ Qdrant round-trip.
 - Chat was validated with a short prompt only; long-context and streaming behaviour are untested.
 - The chunker packs words (whitespace-delimited); very long single tokens are kept whole rather than
   split, so an over-long unbroken token can exceed `CHUNK_SIZE`.
+- **The frontend has no automated test** — Task 016 was checked by lint, type-check and a production build,
+  then **verified live** (Task 016 review: text/upload/URL/GitHub + job polling against the real API on
+  `127.0.0.1:8001`). Job polling is a 2 s `setTimeout` loop that stops on a terminal state, a 404 (expired),
+  a network error or unmount; because the repo has **no frontend test framework**, that behaviour is covered
+  by inspection and the live run, **not** by an automated test. The UI offers four sources (paste text,
+  file upload, URL, GitHub) but covers **only** the endpoints that already exist — no source catalogue,
+  no job history/cancellation, no streaming answers, and no client-side persistence.
+- **`DELETE /documents/{document_id}` cannot address an id containing `/`** — a GitHub file id
+  (`github:<owner>/<repo>:<path>`) contains a slash, so the path route 404s; deleting such a document
+  requires removing its points directly (as was done for the review's test data). The Task 016 frontend
+  never calls delete, so the UI is unaffected. (Backend, Task 009/013 origin — out of Task 016 scope.)
+- **An upstream-4xx URL surfaces as a generic `failed` job** — `POST /jobs/ingest/url` for a URL that
+  answers 404 is retried (`url_fetch` maps any non-2xx to 502, which the worker retries) and ends `failed`
+  with the sanitised `error: "job failed"` rather than a specific reason. The frontend renders the `Failed`
+  state correctly; the message is backend (Task 015) behaviour, out of Task 016 scope.
 
 ## 9. Current blockers
 
-None blocking. **Task 015** (asynchronous ingestion via ARQ/Redis: a dedicated worker `app/worker.py`, the
+None blocking. **Task 016** (frontend ingestion + job-status UI: a typed API client
+`apps/web/lib/api.ts`, a job-polling hook `apps/web/lib/use-job-poll.ts`, an ingestion form
+`apps/web/components/ingest-form.tsx` and a job-status panel `apps/web/components/job-status.tsx`,
+composed into `apps/web/app/page.tsx`) is implemented, checked (`npm run lint` + `npx tsc --noEmit` clean,
+`npm run build` succeeded) and **verified live** (Task 016 review — all four sources + job polling exercised
+end to end against the real API on `127.0.0.1:8001`; every contract matched, **no frontend defect found**),
+but **not committed** — owner review pending. **Task 015** (asynchronous ingestion via ARQ/Redis: a dedicated worker `app/worker.py`, the
 shared `app/services/ingest_tasks.py` composition, the `/jobs/*` submit + status endpoints
 (`app/services/queue.py`, `app/routers/jobs.py`), a Redis readiness check, the deterministic dedupe job id
 and the `arq`+`redis` dependency; code + tests + docs, plus the Windows `localhost`→`127.0.0.1` Redis
@@ -647,6 +765,13 @@ approved) still occupies disk but was not touched.
   (`app/services/ingest_tasks.py`), the ARQ worker + background jobs (`app/worker.py`), the queue wrapper
   (`app/services/queue.py`) and the `/jobs/*` API (`app/routers/jobs.py`) — the unit tests mock Redis/ARQ
   and the whole path was **verified live** with a real end-to-end job; `/health/ready` now also probes Redis.
+- **Implemented + verified live (frontend, Task 016):** a typed backend API client (`apps/web/lib/api.ts`)
+  over the four synchronous sources and the two async job endpoints + `GET /jobs/{job_id}`, an ingestion
+  form (paste text / file / URL / GitHub) with client-side validation and inline feedback, and a job-status
+  panel + 2 s polling hook (`lib/use-job-poll.ts`) that stops on terminal/404/error/unmount. Verified by
+  `npm run lint` + `npx tsc --noEmit` + `npm run build`, and **end to end against the real backend** (Task
+  016 review — text/upload 201, URL/GitHub 202 → job `complete`, 404/422 error-body parsing); there is
+  **no** automated frontend test (no framework in the repo).
 - **Verified manually (Task 005):** Qdrant 768-dim cosine create/insert/search over REST (now also
   implemented in code and re-verified end to end).
 - **Not implemented:** multi-page crawling, PDF/DOCX ingestion, reranking / hybrid retrieval, streaming
@@ -675,8 +800,10 @@ approved) still occupies disk but was not touched.
 | Readiness docs commit | `13a7709` (`docs: record Task 014 readiness integration`) |
 | Jobs commit | `17e985a` (`feat(api): add asynchronous ingestion jobs`) |
 | Jobs docs commit | `3036cdf` (`docs: record Task 015 reliability review`) |
+| Jobs publication commit | `0e11be9` (`docs: record Task 015 publication state`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `3036cdf` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Remote HEAD | `0e11be9` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **dirty** — Task 016 frontend changes are implemented but **uncommitted** (owner review pending) |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -688,5 +815,11 @@ the worker `app/worker.py`, the shared composition `app/services/ingest_tasks.py
 the Redis readiness check, the config/job settings, the `arq`+`redis` dependency, plus the
 `localhost`→`127.0.0.1` Redis default fix and the post-implementation reliability review that fixed a
 zero-progress GitHub false-`complete`) is implemented, verified **live** (323 passed, 0 skipped after the
-review + a real end-to-end job) and **published** (`17e985a` feature + `3036cdf` docs). Remote HEAD is now
-`3036cdf`; local `main` is **in sync** with `origin/main` and the working tree is clean.
+review + a real end-to-end job) and **published** (`17e985a` feature + `3036cdf` + `0e11be9` docs). **Task 016** (frontend
+ingestion + job-status UI — `apps/web/lib/api.ts`, `apps/web/lib/use-job-poll.ts`,
+`apps/web/components/ingest-form.tsx`, `apps/web/components/job-status.tsx`, plus edits to
+`apps/web/app/page.tsx`, `apps/web/components/backend-status.tsx` and `README.md`) is implemented, checked
+(lint + type-check + build clean) and **verified live** (Task 016 review — all four sources + job polling
+exercised against the real API on `127.0.0.1:8001`), but is still **uncommitted**. Remote HEAD is
+`0e11be9`; local `main` is **in sync** with `origin/main`, and the working tree holds the **uncommitted**
+Task 016 frontend changes.
