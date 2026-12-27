@@ -2,9 +2,9 @@
 
 import { useEffect, useState } from "react";
 
-type Status = "checking" | "online" | "offline";
+import { API_URL } from "@/lib/api";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+type Status = "checking" | "online" | "offline";
 
 export default function BackendStatus() {
   const [status, setStatus] = useState<Status>("checking");

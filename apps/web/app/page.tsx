@@ -1,4 +1,5 @@
 import BackendStatus from "@/components/backend-status";
+import IngestForm from "@/components/ingest-form";
 
 const FEATURES = [
   {
@@ -36,7 +37,7 @@ export default function Home() {
         </div>
       </header>
 
-      <section className="mx-auto flex w-full max-w-5xl flex-1 flex-col items-center px-6 py-24 text-center">
+      <section className="mx-auto flex w-full max-w-5xl flex-col items-center px-6 py-16 text-center">
         <p className="mb-4 font-mono text-sm text-emerald-400">
           {"// local-first ai knowledge platform"}
         </p>
@@ -56,6 +57,22 @@ export default function Home() {
           <span className="rounded-md bg-zinc-800/60 px-4 py-2 font-mono text-sm text-zinc-400 ring-1 ring-zinc-700/50">
             Ollama · Qdrant · Postgres · Redis
           </span>
+        </div>
+      </section>
+
+      <section className="border-t border-zinc-800/60">
+        <div className="mx-auto w-full max-w-5xl px-6 py-16">
+          <h2 className="font-mono text-sm font-semibold text-emerald-400">
+            {"// ingest a source"}
+          </h2>
+          <p className="mt-2 max-w-2xl text-sm leading-6 text-zinc-400">
+            Add knowledge to the local index. URL and GitHub repository ingests
+            run as background jobs you can monitor below; pasted text and
+            uploaded files are indexed immediately.
+          </p>
+          <div className="mt-6">
+            <IngestForm />
+          </div>
         </div>
       </section>
 
