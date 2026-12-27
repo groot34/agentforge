@@ -127,8 +127,9 @@ already handled the approved models correctly).
 
 ## 10. Recommended next task
 
-**Task 006 — Qdrant integration & minimal embed-search vertical slice** (detailed in
-`docs/NEXT_TASK.md`, awaiting owner approval). It adds the first Phase 2 dependency: a Qdrant client
+**Task 008 — Qdrant integration & minimal embed-search vertical slice** (detailed in
+`docs/NEXT_TASK.md`, awaiting owner approval; it was originally drafted as "Task 006", later renumbered
+to "Task 007", and finally to "Task 008"). It adds the first Phase 2 dependency: a Qdrant client
 via lifespan, an idempotent 768-dim Cosine collection bootstrap, and an `upsert_text` / `search`
 service reusing `generate_embedding()` — proving the retrieval primitive in code before any fetchers
 or chunkers. It notes a decision to make: thin REST client over the shared httpx (no new dependency)

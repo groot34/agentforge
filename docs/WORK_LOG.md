@@ -125,6 +125,8 @@ model load; warm latencies are the meaningful figures.
 - **Initial commit preparation:** staged the reviewed files with the proposed message
   `chore: initialise AgentForge project foundation`. **Not committed, not pushed.**
 - Renumbered the previously-proposed "Task 006 (Qdrant integration)" to **Task 007** in `NEXT_TASK.md`.
+  (That renumbering proved provisional: when Task 007 became the initial commit & push, the Qdrant work
+  was renumbered once more to **Task 008** — see the Task 007 entry below.)
 
 **Files created/modified:** `.gitignore`, `README.md`, `AGENTS.md`, `docs/ROADMAP.md`,
 `docs/DECISIONS.md`, `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`,
@@ -134,9 +136,40 @@ model load; warm latencies are the meaningful figures.
 (explicit reviewed files); `git diff --cached --stat`; `git diff --cached --check`; `git grep --cached`.
 **Tests and results:** no application tests run (no code changed); `git diff --cached --check` →
 clean; secret scan found only documented placeholders (`change-me`, `<password>`).
-**Problems:** task-numbering clash (resolved by renumbering Qdrant work to Task 007); CRLF warnings
+**Problems:** task-numbering clash (Qdrant work renumbered to Task 007, then again to Task 008); CRLF warnings
 on `git add` are expected (`core.autocrlf=true`).
 **Git commit:** none (staged, awaiting explicit owner approval).
+
+---
+
+## Task 007 — Commit and push AgentForge foundation
+
+**Date:** 2026-12-27
+**Work completed:**
+- Re-verified the frozen staged snapshot before acting: branch `main`, **51 staged files** (all `A `),
+  **no unstaged/untracked changes**, `git diff --cached --check` **clean**.
+- Confirmed identity `groot34 <121598279+groot34@users.noreply.github.com>` and that the remote
+  repository was still **empty** (`git ls-remote` → no refs).
+- Added the remote and created the initial commit, then pushed and set upstream.
+
+**Commands executed (real results):**
+- `git remote add origin https://github.com/groot34/agentforge` → ok.
+- `git commit -m "chore: initialise AgentForge project foundation"` →
+  root-commit `93113460a8e27b6427435cc1ac8cfc56b6c629e0`, **51 files changed, 10411 insertions(+)**.
+- `git push -u origin main` → **`* [new branch] main -> main`**; `branch 'main' set up to track 'origin/main'`.
+- Verification: `git branch -vv` → `main 9311346 [origin/main]`;
+  `git ls-remote origin` → `refs/heads/main` = `93113460a8e27b6427435cc1ac8cfc56b6c629e0`;
+  `git status` → "up to date with 'origin/main'", working tree clean;
+  `gh repo view` → `isEmpty: false`, default branch `main`, `PUBLIC`.
+
+**Files created/modified:** `docs/TASK_007_REPORT.md` (new); updated `docs/PROJECT_STATE.md`,
+`docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`. **No application code changed.**
+**Tests and results:** no application tests run (no code changed); `git diff --cached --check` was clean
+pre-commit; push verified against the remote.
+**Problems:** none. PowerShell rendered git's push progress on stderr (`NativeCommandError` cosmetic
+message only); `push_exit=0` and the remote ref confirmed success. The Task 007 doc updates are a **new
+uncommitted change set** (not amended, not re-committed, per instructions).
+**Git commit:** `9311346` — `chore: initialise AgentForge project foundation` (pushed to `origin/main`).
 
 ---
 

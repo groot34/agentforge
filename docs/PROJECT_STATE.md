@@ -1,7 +1,7 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-27 (Task 006).
+**Last updated:** 2026-12-27 (Task 007).
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -13,8 +13,9 @@ Single source of truth for the current repository state. Update after every task
 
 **Phase 1 — Foundation, with Task 004 corrections and Task 005 model verification applied.**
 Phases 0 (audit/planning) and 1 (scaffold) are complete. Phase 2 (ingestion pipeline) has **not** started.
-Task 006 (GitHub baseline & repository preparation) is complete: repository hygiene, the two
-engineering tracks in the docs, and a reviewed initial commit **staged but not committed**.
+Task 006 (GitHub baseline & repository preparation) and Task 007 (initial commit & push) are complete:
+repository hygiene, the two engineering tracks in the docs, and the initial foundation commit
+**committed and pushed** to `origin/main` (see §11).
 
 The project runs two parallel **engineering tracks** — AI application engineering (the phases below)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation in free
@@ -143,10 +144,9 @@ Live model verification (Task 005, native Ollama 0.34.4):
 
 ## 9. Current blockers
 
-1. **Nothing committed yet.** Git is initialized (`main`, Task 004) with **no commits**. Task 006 has
-   **staged** the reviewed initial commit (`chore: initialise AgentForge project foundation`, 51 files)
-   but **not committed or pushed** — both await explicit owner approval. The remote
-   `https://github.com/groot34/agentforge` is public and empty.
+None blocking. The initial commit is **committed and pushed** (Task 007). The docs updated after the
+push are a new, uncommitted change set — deliberately left for review (no amend; no second commit).
+`qwen3:14b` (~9.3 GB, not approved) still occupies disk but was not touched.
 
 ## 10. What is implemented vs. tested vs. unverified (summary)
 
@@ -154,3 +154,17 @@ Live model verification (Task 005, native Ollama 0.34.4):
   and 768-dim embeddings against the approved models, Ollama validation & error paths, frontend shell.
 - **Verified manually (no code):** Qdrant 768-dim cosine create/insert/search.
 - **Not implemented:** ingestion, chunking, Qdrant/Postgres/Redis clients, ARQ jobs, RAG, agents.
+
+## 11. Git & remote status (Task 007)
+
+| Item | Value |
+|---|---|
+| Branch | `main` (tracks `origin/main`) |
+| Initial commit | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (`chore: initialise AgentForge project foundation`) |
+| Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
+| Remote HEAD | `93113460a8e27b6427435cc1ac8cfc56b6c629e0` (matches local) |
+| Push | `git push -u origin main` → `9311346` pushed; upstream set |
+| Working tree | clean at push time (51 files committed) |
+
+After the push, the handover docs were updated for Task 007, producing a **new uncommitted change set**
+that was intentionally **not** amended into the commit and **not** committed.

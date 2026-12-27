@@ -13,7 +13,8 @@ documentation URLs and uploaded files, index them locally, and answer questions 
 autonomous AI agents. All inference runs locally via Ollama — no API keys, no cloud bills.
 
 **Current stage:** Phase 1 (foundation) complete, with Task 004 architectural corrections, Task 005
-model verification, and Task 006 repository preparation. Phase 2 (ingestion) has not started.
+model verification, Task 006 repository preparation, and Task 007 initial commit & push. Phase 2
+(ingestion) has not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
 and AI model engineering (PyTorch/Transformers, LoRA/QLoRA, evaluation, quantisation) in free,
@@ -47,9 +48,10 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
 - **Both approved models are installed** (`qwen2.5:3b-instruct`, `nomic-embed-text`) and chat +
   768-dim embeddings have been verified end to end. `qwen3:14b` is also present but **not approved**.
 - Backend tests: **15 passed, 0 skipped** (the two live Ollama integration tests now run).
-- **No commits yet.** The repository is initialized on `main`; Task 006 has **staged** the reviewed
-  initial commit (`chore: initialise AgentForge project foundation`) but **not committed or pushed** —
-  awaiting owner approval. Remote `https://github.com/groot34/agentforge` is public and empty.
+- **Initial commit is done and pushed.** Branch `main` tracks `origin/main`; the foundation commit is
+  `9311346` (`chore: initialise AgentForge project foundation`). Remote
+  `https://github.com/groot34/agentforge` is public and no longer empty. The Task 007 doc updates are a
+  separate, uncommitted change set.
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -113,10 +115,10 @@ only if Ollama is down or a model is removed.
 
 ## 8. The currently approved task
 
-See `docs/NEXT_TASK.md`. Task 005 (model verification) and Task 006 (GitHub baseline & repository
-preparation) are **complete**; Task 006 left the initial commit **staged, awaiting owner approval**.
-The next task (Task 007 — Qdrant integration & minimal embed-search vertical slice) is **proposed and
-awaiting owner approval**. Do not begin Phase 2 work, commit, or push until it is approved.
+See `docs/NEXT_TASK.md`. Tasks 005 (model verification), 006 (GitHub baseline & repository
+preparation) and 007 (initial commit & push) are **complete** — the foundation commit `9311346` is on
+`origin/main`. The next task (Task 008 — Qdrant integration & minimal embed-search vertical slice) is
+**proposed and awaiting owner approval**. Do not begin Phase 2 work, commit, or push until it is approved.
 
 ## 9. How to update documentation after you finish
 

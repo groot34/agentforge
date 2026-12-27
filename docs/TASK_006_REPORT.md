@@ -64,7 +64,8 @@ synchronised the handover docs with reality:
 - `docs/DECISIONS.md` — new entry (2026-12-27) recording the dual-track decision and its rationale.
 - `AGENTS.md` — §1 now states the two-track direction for any agent joining the repo.
 - `docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md` — updated
-  for Task 006 (phase, staged-commit status, work-log entry, next task renumbered to **Task 007**).
+  for Task 006 (phase, staged-commit status, work-log entry, next task renumbered to **Task 007**,
+  later **Task 008**).
 
 Unrelated material was not rewritten. No application code changed.
 

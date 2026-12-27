@@ -1,10 +1,10 @@
-# Next Task — Task 007: Qdrant integration & minimal embed-search vertical slice
+# Next Task — Task 008: Qdrant integration & minimal embed-search vertical slice
 
 **Status:** Proposed · **awaiting owner approval.** There is no other approved task at this time.
 Do not start Phase 2 until this is approved. Do not commit or push.
 
-> **Renumbered:** this was previously written up as "Task 006". Task 006 became the GitHub baseline &
-> repository preparation (complete, staged, **not committed** — see `docs/TASK_006_REPORT.md`).
+> **Renumbered:** proposed first as "Task 006", then "Task 007"; those numbers are now taken by the
+> GitHub baseline (Task 006) and the initial commit & push (Task 007). This Qdrant work is Task 008.
 
 ---
 
@@ -70,6 +70,7 @@ embedded and stored, then retrieved by similarity — entirely through the appli
 
 ## 8. Dependencies & blockers
 
-- **Blocked on:** owner approval of this task and of the Qdrant client approach (Option A vs B), and
-  on the outcome of the staged initial commit from Task 006 (do not commit/push without approval).
+- **Blocked on:** owner approval of this task and of the Qdrant client approach (Option A vs B).
+- The initial foundation commit (`9311346`) is done and pushed to `origin/main` (Task 007); no commit
+  blocker remains.
 - Requires the running Qdrant container and the installed `nomic-embed-text` model (both available).
