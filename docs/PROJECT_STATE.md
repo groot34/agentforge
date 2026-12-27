@@ -7,8 +7,9 @@ question and render the grounded answer plus the citations it was built from, ca
 `ask()` in `apps/web/lib/api.ts`, checked by `npm run lint` + `npx tsc --noEmit` + `npm run build`, and
 **verified live** against the real backend on `127.0.0.1:8001` (relevant-context answer + citation,
 no-context path, `422` validation and network-failure paths; test vectors cleaned up to 0 points).
-Task 016 is **committed and pushed** (`898263b` feature + `603b0f9` docs); Task 017 is **not committed** —
-owner review pending. Remote HEAD is `603b0f9`.)
+Task 017 is **committed and pushed** (`bd2467b` feature + `ae9af7c` docs); Task 016 is likewise committed
+and pushed (`898263b` + `603b0f9`). Remote HEAD is `ae9af7c` — local `main` is **in sync** with
+`origin/main` and the working tree was clean after publication.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -781,7 +782,8 @@ None blocking. **Task 017** (Search / Ask UI: the `ask()` client call in `apps/w
 `components/ask-form.tsx` surface and the `apps/web/app/page.tsx` composition) is implemented, checked
 (`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (the real
 `ask()` driven against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path,
-`422` validation and network-failure paths), but **not committed** — owner review pending. **Task 016**
+`422` validation and network-failure paths), and is now **committed and pushed** (`bd2467b` feature +
+`ae9af7c` docs; remote HEAD `ae9af7c`). **Task 016**
 (frontend ingestion + job-status UI: a typed API client `apps/web/lib/api.ts`, a job-polling hook
 `apps/web/lib/use-job-poll.ts`, an ingestion form `apps/web/components/ingest-form.tsx` and a job-status
 panel `apps/web/components/job-status.tsx`, composed into `apps/web/app/page.tsx`) is implemented, checked
@@ -885,9 +887,11 @@ approved) still occupies disk but was not touched.
 | Jobs publication commit | `0e11be9` (`docs: record Task 015 publication state`) |
 | Frontend ingestion commit | `898263b` (`feat(web): add document ingestion and job tracking`) |
 | Frontend ingestion docs commit | `603b0f9` (`docs: record Task 016 integration review`) |
+| Search / Ask commit | `bd2467b` (`feat(web): add grounded search and ask interface`) |
+| Search / Ask docs commit | `ae9af7c` (`docs: record Task 017 RAG integration review`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `603b0f9` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **dirty** — Task 017 changes (`apps/web/lib/api.ts`, `apps/web/components/ask-form.tsx`, `apps/web/app/page.tsx` and these docs) are implemented but **uncommitted** (owner review pending) |
+| Remote HEAD | `ae9af7c` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **clean** — Task 017 is committed and pushed; no uncommitted changes |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -908,5 +912,6 @@ exercised against the real API on `127.0.0.1:8001`), and is now **committed and 
 + `603b0f9` docs). **Task 017** (Search / Ask UI — the `ask()` client call in `apps/web/lib/api.ts`, the
 `apps/web/components/ask-form.tsx` surface, plus the `apps/web/app/page.tsx` composition and docs) is
 implemented, checked (lint + type-check + build clean) and **verified live** (the real `ask()` run against
-the API on `127.0.0.1:8001`), but is still **uncommitted**. Remote HEAD is `603b0f9`; local `main` is
-**in sync** with `origin/main`, and the working tree holds the **uncommitted** Task 017 frontend changes.
+the API on `127.0.0.1:8001`), and is now **committed and pushed** (`bd2467b` feature + `ae9af7c` docs).
+Remote HEAD is `ae9af7c`; local `main` is **in sync** with `origin/main`, and the working tree was **clean**
+after publication.

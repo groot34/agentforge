@@ -1064,7 +1064,57 @@ tests were added; the interaction logic is covered by inspection + the live run.
 **Problems:** none blocking. The standalone `tsc` compile of `api.ts` reports two known artefact-only errors
 (`process`/`AbortSignal.any` under the minimal `--lib` set); the app's own `npm run build` type-check is
 clean.
-**Git commit:** none — no commit and no push (owner review pending). Remote HEAD remains `603b0f9`.
+**Git commit:** `bd2467b` (`feat(web): add grounded search and ask interface`) + `ae9af7c`
+(`docs: record Task 017 RAG integration review`) — **pushed** to `origin/main` (see the publication entry
+below).
+
+---
+
+## Task 017 — Publication (commit + push)
+
+**Date:** 2026-12-27
+**Work completed:** Reviewed and published the Task 017 change set after the owner's explicit approval.
+Inspected git (`status --short`, branch, `log`, `diff --stat`, `diff --check`, untracked) — branch `main`,
+HEAD `603b0f9`, only the Task 017 changes present (source: `apps/web/{lib/api.ts,app/page.tsx}` +
+untracked `apps/web/components/ask-form.tsx`; docs: `README.md` and four `docs/*.md`), nothing staged.
+Reviewed the diff — no secrets (scan matched only benign documentation prose), no generated files, no
+backend/dependency changes. Staged **only** the exact Task 017 files with explicit paths (never
+`git add .`/`-A`) and created **two** commits, keeping source and documentation separate; pushed `main` to
+`origin` as a **fast-forward** (`603b0f9..ae9af7c`, no force/rebase/rewrite).
+**Files created/modified:** none by this task (publication only); one documentation follow-up
+(the **Task 017 — Publication documentation sync** entry) recorded the published state.
+**Commands executed:** `git status --short`; `git branch --show-current`; `git log -5 --oneline`;
+`git diff --stat`; `git diff --check`; `git add -N <file>`; `git diff`; `git add <explicit paths>`;
+`git commit -m ...` (x2); `git status -sb`; `git rev-list --left-right --count origin/main...main`;
+`git push origin main`; `git rev-parse HEAD origin/main`.
+**Tests and results:** no tests run (publication task; the Task 017 lint/type-check/build + live results
+were already recorded above). Push output `603b0f9..ae9af7c  main -> main` (exit 0); local `main` ==
+`origin/main` == `ae9af7c811ae3f83c27ef4d3cc3e290e66323ae7`; final `git status --short` empty (**working
+tree clean**).
+**Problems:** none.
+**Git commit:** `bd2467b` (feature) + `ae9af7c` (docs), pushed to `origin/main`; remote HEAD `ae9af7c`.
+
+---
+
+## Task 017 — Publication documentation sync
+
+**Date:** 2026-12-27
+**Work completed:** Corrected the handover documentation so it records the actual publication of Task 017
+(the docs written before the publish step still described it as uncommitted / awaiting review). Updated
+`docs/PROJECT_STATE.md` (header, §9, §11 table + closing paragraph), `docs/AGENT_HANDOFF.md` (§1, §4, §8),
+`docs/NEXT_TASK.md` (status + recall) and this log: Task 017 is now described as implemented, reviewed,
+**committed and pushed** (`bd2467b` + `ae9af7c`), branch `main`, HEAD `ae9af7c`, remote synchronised,
+working tree clean. Existing limitations were left unchanged; Task 018 remains the proposed next task with no
+invented details. Published as a single docs commit.
+**Files created/modified:** none created; `docs/PROJECT_STATE.md`, `docs/AGENT_HANDOFF.md`,
+`docs/NEXT_TASK.md`, `docs/WORK_LOG.md` modified.
+**Commands executed:** `git status --short`; `git branch --show-current`; `git log -5 --oneline`;
+`git status -sb`; `git diff --check`; `git diff`; `git add <explicit paths>`; `git commit -m ...`;
+`git push origin main`.
+**Tests and results:** no tests run (documentation-only task; no code changed). `git diff --check` clean.
+**Problems:** none.
+**Git commit:** `docs: record Task 017 publication state` — pushed to `origin/main` (see the final Git
+status in `docs/PROJECT_STATE.md` §11).
 
 ---
 

@@ -5,24 +5,23 @@ require explicit owner approval before any work begins.
 
 **Task 017** (Search / Ask UI: an `ask()` call added to the shared client `apps/web/lib/api.ts`, a
 `components/ask-form.tsx` surface, composed into `apps/web/app/page.tsx`) is **implemented, checked**
-(`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded) and **verified live** (the real
+(`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded), **verified live** (the real
 `ask()` driven against the API on `127.0.0.1:8001` — relevant-context answer + citation, no-context path,
-`422` validation and network-failure paths; test vectors cleaned up to 0 points), but is **uncommitted** —
-owner review pending. No backend behaviour changed for Task 017.
+`422` validation and network-failure paths; test vectors cleaned up to 0 points) and **committed and pushed**
+(`bd2467b` feature + `ae9af7c` docs). No backend behaviour changed for Task 017.
 
-**Task 016** (frontend ingestion + job-status UI) is committed and pushed (`898263b` feature + `603b0f9`
-docs). **Task 015** (asynchronous ingestion via an ARQ/Redis job queue) is complete, reviewed, **verified
-live** (323 passed, 0 skipped + a real end-to-end job) and **published** (`17e985a` + `3036cdf`). Task 014
-(Qdrant readiness) is likewise complete, verified live and **published** (`d563635` + `13a7709`).
+**Task 016** (frontend ingestion + job-status UI) and **Task 017** (Search / Ask UI) are committed and pushed
+(`898263b` + `603b0f9`; `bd2467b` + `ae9af7c`). **Task 015** (asynchronous ingestion via an ARQ/Redis job
+queue) is complete, reviewed, **verified live** (323 passed, 0 skipped + a real end-to-end job) and
+**published** (`17e985a` + `3036cdf`). Task 014 (Qdrant readiness) is likewise complete, verified live and
+**published** (`d563635` + `13a7709`).
 
 ---
 
 ## Recall — what the owner must decide
 
-1. **Commit / publish Task 017.** The working tree holds the Task 017 frontend changes (client `ask()`,
-   `ask-form.tsx`, `page.tsx`) plus documentation. Review and, if approved, commit + push it (usually as
-   one `feat(web): …` commit + one `docs: …` commit).
-2. **Approve the next task.** Pick one of the candidates below (or a different task).
+1. **Approve the next task.** Task 017 is committed and pushed (branch `main`, HEAD `ae9af7c`, working tree
+   clean). Pick one of the candidates below (or a different task).
 
 ---
 

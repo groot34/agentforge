@@ -38,7 +38,7 @@ checked by lint + type-check + production build, and **verified live** against a
 **Task 017** (the Search / Ask surface: an `ask()` call in `apps/web/lib/api.ts` and a
 `components/ask-form.tsx` that returns the grounded answer plus its citations, composed into the landing
 page — implemented, checked the same way, and **verified live** against the API on `127.0.0.1:8001`;
-**not yet committed**).
+**committed and pushed** as `bd2467b` + `ae9af7c`).
 Multi-page crawling and async ingestion for raw text/uploaded files have not started.
 
 The project runs two parallel **engineering tracks**: AI application engineering (the phased roadmap)
@@ -166,19 +166,18 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   URL job, a GitHub job and the Ask call end to end; `404`/`422` responses were parsed correctly; **no
   frontend defect found**. There is **no frontend test framework** in the repo — there are no automated
   frontend tests; the UI is additionally checked by `npm run lint`, `npx tsc --noEmit` and `npm run build`.
-- **The foundation, handover, vector-store, ingestion, RAG, GitHub, readiness, jobs and frontend-ingestion
-  commits are on `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`, `e271845`,
-  `03ad032`, `7f44cab`, `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`, `d563635`,
-  `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b` and `603b0f9` are on
-  `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with `origin/main` (remote
-  HEAD `603b0f9`). **Task 017's frontend changes are implemented but still uncommitted** — the working tree
-  is dirty pending owner review.
-- **Tasks 009–016 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
+- **The foundation, handover, vector-store, ingestion, RAG, GitHub, readiness, jobs, frontend-ingestion and
+  search/ask commits are on `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`,
+  `e271845`, `03ad032`, `7f44cab`, `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`,
+  `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b` and `ae9af7c` are
+  on `https://github.com/groot34/agentforge` (public); local `main` is **in sync** with `origin/main` (remote
+  HEAD `ae9af7c`). **Task 017 is committed and pushed** — the working tree was clean after publication.
+- **Tasks 009–017 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
   `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`, plus the Task 015
-  publication-state commit `0e11be9` and the Task 016 feature/docs commits `898263b`+`603b0f9`).
-  **Task 015 is complete, reviewed, verified live and published. Task 016 is committed and pushed.**
-  **Task 017 is implemented, checked (lint + type-check + build) and verified live but uncommitted** —
-  owner review pending.
+  publication-state commit `0e11be9`, the Task 016 feature/docs commits `898263b`+`603b0f9` and the Task 017
+  feature/docs commits `bd2467b`+`ae9af7c`).
+  **Task 015 is complete, reviewed, verified live and published. Tasks 016 and 017 are committed and pushed.**
+  **Task 017 is implemented, reviewed (lint + type-check + build + live integration) and published.**
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -276,7 +275,7 @@ driven against a live backend on `127.0.0.1:8001` (API + Redis + Qdrant + Ollama
 returned empty `sources` + the fixed insufficient message, a relevant question returned the grounded answer
 with one citation, a whitespace-only question returned `422`, and an unreachable base URL returned
 `ApiError status 0`; the test document was removed (collection back to 0 points) and `sentinel` on `:8000`
-was untouched. Task 017 is still **uncommitted** — owner review pending. **Task 016** (frontend ingestion +
+was untouched. Task 017 is **committed and pushed** (`bd2467b` feature + `ae9af7c` docs). **Task 016** (frontend ingestion +
 job-status UI: the typed client `apps/web/lib/api.ts`, the polling hook `apps/web/lib/use-job-poll.ts`, the
 ingestion form `apps/web/components/ingest-form.tsx` and the job-status panel
 `apps/web/components/job-status.tsx`, composed into `apps/web/app/page.tsx`) is **implemented, checked and
