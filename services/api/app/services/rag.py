@@ -130,9 +130,10 @@ class RagService:
             document_id: Optional document id restricting retrieval.
 
         Returns:
-            A :class:`RagAnswer`. When no chunks are retrieved, a fixed
-            "insufficient context" answer is returned with no sources and the
-            model is not called.
+            A :class:`RagAnswer`. When no chunks are retrieved — including when
+            every retrieved chunk falls below the configured relevance floor
+            (``settings.rag_min_score``) — a fixed "insufficient context" answer
+            is returned with no sources and the model is not called.
 
         Raises:
             ValueError: if ``question`` is empty/whitespace.

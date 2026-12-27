@@ -39,8 +39,8 @@ _HITS = [
 ]
 
 
-def _settings(*, top_k: int = 4) -> Settings:
-    return Settings(_env_file=None, rag_top_k=top_k)  # type: ignore[call-arg]
+def _settings(*, top_k: int = 4, min_score: float = 0.3) -> Settings:
+    return Settings(_env_file=None, rag_top_k=top_k, rag_min_score=min_score)  # type: ignore[call-arg]
 
 
 def _handler(*, hits: list[dict] | None = None, seen: list[httpx.Request] | None = None) -> Handler:
@@ -56,8 +56,8 @@ def _handler(*, hits: list[dict] | None = None, seen: list[httpx.Request] | None
 
 
 @asynccontextmanager
-async def _service(handler: Handler, *, top_k: int = 4):
-    settings = _settings(top_k=top_k)
+async def _service(handler: Handler, *, top_k: int = 4, min_score: float = 0.3):
+    settings = _settings(top_k=top_k, min_score=min_score)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         qdrant = QdrantClient(
             base_url="http://qdrant.test",
@@ -134,3 +134,29 @@ async def test_retrieve_no_hits_returns_empty() -> None:
         chunks = await service.retrieve("q")
 
     assert chunks == []
+
+
+async def test_retrieve_drops_chunks_below_relevance_floor() -> None:
+    # Regression (Task 018): a weak hit (0.42) must not ground an answer when it
+    # falls below the configured relevance floor.
+    async with _service(_handler(), min_score=0.5) as service:
+        chunks = await service.retrieve("a feline pet")
+
+    assert [c.point_id for c in chunks] == ["p0"]
+    assert chunks[0].score == pytest.approx(0.91)
+
+
+async def test_retrieve_floor_disabled_returns_every_hit() -> None:
+    # A floor of 0.0 disables the filter (the pre-Task-018 behaviour).
+    async with _service(_handler(), min_score=0.0) as service:
+        chunks = await service.retrieve("a feline pet")
+
+    assert [c.point_id for c in chunks] == ["p0", "p1"]
+
+
+async def test_retrieve_floor_equal_score_is_kept() -> None:
+    # The floor is inclusive: a chunk scoring exactly at the floor is retained.
+    async with _service(_handler(), min_score=0.42) as service:
+        chunks = await service.retrieve("a feline pet")
+
+    assert [c.point_id for c in chunks] == ["p0", "p1"]

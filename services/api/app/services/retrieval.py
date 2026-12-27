@@ -56,6 +56,11 @@ class RetrievalService:
     ) -> list[RetrievedChunk]:
         """Return up to ``top_k`` chunks most similar to ``question``.
 
+        Chunks whose cosine similarity is below ``settings.rag_min_score`` are
+        discarded, so an unrelated question (whose nearest chunks are all weak)
+        yields no chunks rather than being grounded in noise. A floor of ``0.0``
+        disables the filter and returns every retrieved chunk.
+
         Args:
             question: Natural-language question (non-empty).
             top_k: Maximum number of chunks; defaults to ``settings.rag_top_k``.
@@ -74,7 +79,17 @@ class RetrievalService:
             raise ValueError("top_k must be >= 1")
 
         hits = await self._store.search(question, limit=limit, document_id=document_id)
-        return [self._to_chunk(hit) for hit in hits]
+        chunks = [self._to_chunk(hit) for hit in hits]
+        return self._apply_relevance_floor(chunks)
+
+    def _apply_relevance_floor(
+        self, chunks: list[RetrievedChunk]
+    ) -> list[RetrievedChunk]:
+        """Drop chunks scoring below ``settings.rag_min_score`` (0.0 disables)."""
+        floor = self._settings.rag_min_score
+        if floor <= 0.0:
+            return chunks
+        return [chunk for chunk in chunks if chunk.score >= floor]
 
     @staticmethod
     def _to_chunk(hit: ScoredPoint) -> RetrievedChunk:

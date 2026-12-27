@@ -166,6 +166,14 @@ class Settings(BaseSettings):
     # retrieved per question and the chat model answers at `rag_temperature`.
     rag_top_k: int = Field(default=4, ge=1, le=20)
     rag_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    # Relevance floor (Task 018). Retrieved chunks whose cosine similarity is
+    # below this value are discarded before they can ground an answer, so a
+    # question with no genuinely relevant context falls through to the honest
+    # "insufficient context" reply instead of being answered from weak matches.
+    # The default is deliberately conservative (a noise floor, not an
+    # aggressive cut) because `nomic-embed-text` similarity depends on the
+    # corpus; `0.0` disables the floor entirely (returns every retrieved chunk).
+    rag_min_score: float = Field(default=0.3, ge=0.0, le=1.0)
 
     # Background ingestion jobs (Phase 2, Task 015). Async ingestion is queued on
     # Redis and executed by an ARQ worker. The queue name isolates AgentForge
