@@ -58,24 +58,52 @@ class _StubService:
     def settings(self) -> Settings:
         return self._settings
 
-    async def ingest(self, *, text, document_id=None, metadata=None) -> IngestionResult:
+    async def ingest(
+        self,
+        *,
+        text,
+        document_id=None,
+        metadata=None,
+        source_type=None,
+        source_uri=None,
+    ) -> IngestionResult:
         if self._ingest_error is not None:
             raise self._ingest_error
         self.ingested.append(
-            {"text": text, "document_id": document_id, "metadata": metadata}
+            {
+                "text": text,
+                "document_id": document_id,
+                "metadata": metadata,
+                "source_type": source_type,
+                "source_uri": source_uri,
+            }
         )
         return IngestionResult(
             document_id=document_id or "generated-id", chunks=2, point_ids=["p0", "p1"]
         )
 
-    async def replace_document(self, *, text, document_id=None, metadata=None) -> IngestionResult:
+    async def replace_document(
+        self,
+        *,
+        text,
+        document_id=None,
+        metadata=None,
+        source_type=None,
+        source_uri=None,
+    ) -> IngestionResult:
         path = (metadata or {}).get("file_path")
         if self._replace_error is not None and (
             self._replace_error_paths is None or path in self._replace_error_paths
         ):
             raise self._replace_error
         self.replaced.append(
-            {"text": text, "document_id": document_id, "metadata": metadata}
+            {
+                "text": text,
+                "document_id": document_id,
+                "metadata": metadata,
+                "source_type": source_type,
+                "source_uri": source_uri,
+            }
         )
         return IngestionResult(
             document_id=document_id or "generated-id", chunks=1, point_ids=["p0"]

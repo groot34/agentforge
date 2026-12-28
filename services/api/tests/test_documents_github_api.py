@@ -40,12 +40,24 @@ class _StubService:
         return self._settings
 
     async def replace_document(
-        self, *, text, document_id=None, metadata=None
+        self,
+        *,
+        text,
+        document_id=None,
+        metadata=None,
+        source_type=None,
+        source_uri=None,
     ) -> IngestionResult:
         if self._fail:
             raise OllamaError("embedding service unavailable")
         self.replaced.append(
-            {"text": text, "document_id": document_id, "metadata": metadata}
+            {
+                "text": text,
+                "document_id": document_id,
+                "metadata": metadata,
+                "source_type": source_type,
+                "source_uri": source_uri,
+            }
         )
         return IngestionResult(
             document_id=document_id or "generated-id", chunks=1, point_ids=["p0"]

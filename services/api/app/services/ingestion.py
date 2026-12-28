@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from app.config import Settings, get_settings
 from app.services.chunking import chunk_text
+from app.services.metadata import MetadataRecorder
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantError
 from app.services.vector_store import DOCUMENT_ID_KEY, VectorStore
@@ -39,9 +40,19 @@ class IngestionResult:
 class IngestionService:
     """Ingest documents (chunk -> embed -> store) into the vector store."""
 
-    def __init__(self, *, settings: Settings, vector_store: VectorStore) -> None:
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        vector_store: VectorStore,
+        metadata_recorder: MetadataRecorder | None = None,
+    ) -> None:
         self._settings = settings
         self._store = vector_store
+        # Best-effort PostgreSQL catalogue writer. Defaults to a disabled
+        # recorder, so an installation without ``database_url`` behaves exactly
+        # as before and no caller has to branch on ``None``.
+        self._recorder = metadata_recorder or MetadataRecorder(None)
 
     @property
     def settings(self) -> Settings:
@@ -53,6 +64,8 @@ class IngestionService:
         text: str,
         document_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        source_type: str = "text",
+        source_uri: str | None = None,
     ) -> IngestionResult:
         """Chunk ``text``, embed each chunk and store them under one document id.
 
@@ -63,6 +76,10 @@ class IngestionService:
             metadata: Optional payload copied onto every chunk. The reserved
                 keys ``document_id``, ``chunk_index``, ``chunk_count`` and
                 ``text`` always win over caller-supplied values.
+            source_type: Provenance recorded in the metadata catalogue
+                (``text`` / ``upload`` / ``url`` / ``github``).
+            source_uri: Optional source reference recorded in the catalogue
+                (filename, URL or repository URL).
 
         Returns:
             An :class:`IngestionResult` with the document id, chunk count and
@@ -107,13 +124,31 @@ class IngestionService:
         logger.info(
             "Ingested document %s as %d chunk(s)", resolved_id, chunk_total
         )
+        # The chunks are safely stored, so record the catalogue row. Recording is
+        # best-effort: it never raises and can never fail an ingestion that the
+        # vector store has already accepted (see MetadataRecorder).
+        await self._recorder.record_document(
+            resolved_id,
+            source_type=source_type,
+            source_uri=source_uri,
+            chunk_count=chunk_total,
+        )
         return IngestionResult(
             document_id=resolved_id, chunks=chunk_total, point_ids=stored
         )
 
     async def delete_document(self, document_id: str) -> int:
-        """Delete every chunk of ``document_id``; return the number removed."""
-        return await self._store.delete_by_metadata(DOCUMENT_ID_KEY, document_id)
+        """Delete every chunk of ``document_id``; return the number removed.
+
+        The vector store is authoritative for retrieval, so its chunks are
+        removed first; the catalogue row is then deleted best-effort. PostgreSQL
+        and Qdrant share no transaction, so a failed row deletion is logged (the
+        row is merely stale) rather than raised - a delete is never reported as
+        failed after its vectors are already gone.
+        """
+        deleted = await self._store.delete_by_metadata(DOCUMENT_ID_KEY, document_id)
+        await self._recorder.forget_document(document_id)
+        return deleted
 
     async def replace_document(
         self,
@@ -121,6 +156,8 @@ class IngestionService:
         text: str,
         document_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        source_type: str = "text",
+        source_uri: str | None = None,
     ) -> IngestionResult:
         """Ingest ``text`` as ``document_id``, replacing any existing chunks safely.
 
@@ -136,6 +173,8 @@ class IngestionService:
             document_id: The document id to (re)write; a fresh id is generated when
                 omitted (in which case there is nothing to replace).
             metadata: Payload copied onto every chunk.
+            source_type: Provenance recorded in the metadata catalogue.
+            source_uri: Optional source reference recorded in the catalogue.
 
         Returns:
             The :class:`IngestionResult` of the new content.
@@ -149,7 +188,11 @@ class IngestionService:
         resolved_id = (document_id or "").strip() or str(uuid4())
         previous_ids = await self._store.list_ids_by_metadata(DOCUMENT_ID_KEY, resolved_id)
         result = await self.ingest(
-            text=text, document_id=resolved_id, metadata=metadata
+            text=text,
+            document_id=resolved_id,
+            metadata=metadata,
+            source_type=source_type,
+            source_uri=source_uri,
         )
         superseded = [pid for pid in previous_ids if pid not in set(result.point_ids)]
         if superseded:
@@ -224,9 +267,14 @@ class IngestionService:
 
 
 def build_ingestion_service(
-    *, settings: Settings | None = None, vector_store: VectorStore
+    *,
+    settings: Settings | None = None,
+    vector_store: VectorStore,
+    metadata_recorder: MetadataRecorder | None = None,
 ) -> IngestionService:
     """Assemble an :class:`IngestionService` from shared dependencies."""
     return IngestionService(
-        settings=settings or get_settings(), vector_store=vector_store
+        settings=settings or get_settings(),
+        vector_store=vector_store,
+        metadata_recorder=metadata_recorder,
     )

@@ -21,7 +21,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.clients import get_redis_pool
+from app.services.metadata import MetadataRecorder, get_metadata_recorder
 from app.services.queue import (
+    JOB_INGEST_GITHUB,
+    JOB_INGEST_URL,
     enqueue_github_ingest,
     enqueue_url_ingest,
     get_job_status,
@@ -34,6 +37,7 @@ router = APIRouter(prefix="/jobs", tags=["jobs"])
 NonEmptyText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 RedisDep = Annotated[ArqRedis, Depends(get_redis_pool)]
+RecorderDep = Annotated[MetadataRecorder, Depends(get_metadata_recorder)]
 
 
 class UrlJobRequest(BaseModel):
@@ -101,15 +105,28 @@ class JobStatusResponse(BaseModel):
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def submit_url_ingest(
-    payload: UrlJobRequest, redis: RedisDep
+    payload: UrlJobRequest, redis: RedisDep, recorder: RecorderDep
 ) -> JobSubmissionResponse:
-    """Queue a URL ingestion job; returns ``202`` with the job id."""
+    """Queue a URL ingestion job; returns ``202`` with the job id.
+
+    When a *new* job is created it is also recorded in the metadata catalogue as
+    ``queued`` (best-effort; a deduplicated submission reuses the existing job
+    and its recorded state is left untouched).
+    """
     submission = await enqueue_url_ingest(
         redis,
         url=payload.url,
         document_id=payload.document_id,
         metadata=payload.metadata,
     )
+    if submission.created:
+        await recorder.record_job(
+            submission.job_id,
+            function=JOB_INGEST_URL,
+            source_type="url",
+            source_uri=payload.url,
+            status="queued",
+        )
     return JobSubmissionResponse(
         job_id=submission.job_id, deduplicated=not submission.created
     )
@@ -121,7 +138,7 @@ async def submit_url_ingest(
     status_code=status.HTTP_202_ACCEPTED,
 )
 async def submit_github_ingest(
-    payload: GitHubJobRequest, redis: RedisDep
+    payload: GitHubJobRequest, redis: RedisDep, recorder: RecorderDep
 ) -> JobSubmissionResponse:
     """Queue a GitHub repository ingestion job; returns ``202`` with the job id."""
     submission = await enqueue_github_ingest(
@@ -131,6 +148,14 @@ async def submit_github_ingest(
         document_id=payload.document_id,
         metadata=payload.metadata,
     )
+    if submission.created:
+        await recorder.record_job(
+            submission.job_id,
+            function=JOB_INGEST_GITHUB,
+            source_type="github",
+            source_uri=payload.repository_url,
+            status="queued",
+        )
     return JobSubmissionResponse(
         job_id=submission.job_id, deduplicated=not submission.created
     )

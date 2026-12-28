@@ -24,6 +24,7 @@ from app.services.ingest_tasks import (
     ingest_url_source,
 )
 from app.services.ingestion import IngestionService, build_ingestion_service
+from app.services.metadata import get_metadata_recorder
 from app.services.uploads import extract_text, read_bounded
 from app.services.vector_store import build_vector_store
 
@@ -40,7 +41,10 @@ async def get_ingestion_service(request: Request) -> IngestionService:
     qdrant = await get_qdrant_client(request)
     http_client = await get_http_client(request)
     store = build_vector_store(qdrant=qdrant, http_client=http_client)
-    return build_ingestion_service(vector_store=store)
+    # The metadata recorder is best-effort and disabled when ``database_url`` is
+    # unset, so the ingestion service behaves exactly as before without Postgres.
+    recorder = await get_metadata_recorder(request)
+    return build_ingestion_service(vector_store=store, metadata_recorder=recorder)
 
 
 ServiceDep = Annotated[IngestionService, Depends(get_ingestion_service)]
@@ -96,6 +100,7 @@ async def ingest_document(payload: IngestRequest, service: ServiceDep) -> Ingest
         text=payload.text,
         document_id=payload.document_id,
         metadata=payload.metadata,
+        source_type="text",
     )
     return IngestResponse(
         document_id=result.document_id,
@@ -158,6 +163,8 @@ async def upload_document(
         text=text,
         document_id=document_id,
         metadata=_build_metadata(metadata, filename=file.filename),
+        source_type="upload",
+        source_uri=file.filename,
     )
     return IngestResponse(
         document_id=result.document_id,

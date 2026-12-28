@@ -21,6 +21,7 @@ from app.config import Settings, get_settings
 from app.db import create_db_engine, create_session_factory, init_models
 from app.routers import chat, documents, health, jobs, vector
 from app.services.github_fetch import GitHubError
+from app.services.metadata import build_metadata_recorder
 from app.services.ollama import OllamaError
 from app.services.qdrant import QdrantClient, QdrantError
 from app.services.queue import QueueError
@@ -131,6 +132,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         app.state.db_session_factory = None
         logger.info("Metadata database not configured; running without Postgres metadata")
+
+    # Best-effort catalogue writer (Task 020). Disabled - a no-op - when Postgres
+    # is unconfigured, so request handlers and the ingestion service can record
+    # document/job metadata without ever branching on (or requiring) a database.
+    app.state.metadata_recorder = build_metadata_recorder(app.state.db_session_factory)
 
     try:
         yield

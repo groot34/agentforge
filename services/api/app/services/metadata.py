@@ -6,22 +6,27 @@ runs inside **one transaction** and commits on success, rolling back on any
 error. Callers therefore get atomic operations and never manage sessions or
 transactions themselves; a failed statement cannot leave a half-written row.
 
-This layer is the **foundation** for Task 019 and is deliberately **not yet
-wired into the ingestion path**: nothing calls it from a request or a worker
-today. It exists so a following task can record documents and jobs against a
-tested, transactional API instead of ad-hoc SQL. See ``docs/TASK_019_REPORT.md``
-for exactly what remains.
+:class:`MetadataStore` is the strict repository. :class:`MetadataRecorder`
+(Task 020) is the **best-effort** facade the ingestion path and the ARQ worker
+use: it wraps an *optional* store, is a no-op when PostgreSQL is not configured,
+and swallows :class:`~app.db.DatabaseError` so a missing or unreachable database
+can never fail an ingestion, a job or a request. PostgreSQL, Qdrant and Redis
+share no distributed transaction, so the catalogue is written *after* the
+authoritative store has changed and is allowed to lag or miss entirely (eventual
+consistency, never claimed as atomic). See ``docs/TASK_020_REPORT.md`` for the
+documented failure strategy.
 """
 
 from __future__ import annotations
 
 import logging
 
+from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.db import DatabaseError
+from app.db import DatabaseError, get_session_factory
 from app.models import Document, IngestionJob
 
 logger = logging.getLogger(__name__)
@@ -175,8 +180,125 @@ class MetadataStore:
                 raise DatabaseError("failed to read job") from exc
 
 
+class MetadataRecorder:
+    """Best-effort, non-fatal writer over an **optional** :class:`MetadataStore`.
+
+    Every method is a no-op when no store is configured and swallows
+    :class:`DatabaseError` (logging a warning), so a missing or unreachable
+    PostgreSQL can never fail an ingestion, a background job or a request. The
+    vector store (Qdrant) stays authoritative for retrieval; this recorder keeps
+    the PostgreSQL catalogue as a durable, *eventually consistent* index over it.
+    """
+
+    def __init__(self, store: MetadataStore | None) -> None:
+        self._store = store
+
+    @property
+    def enabled(self) -> bool:
+        """True when a store is configured, i.e. metadata is actually recorded."""
+        return self._store is not None
+
+    async def record_document(
+        self,
+        document_id: str,
+        *,
+        source_type: str,
+        source_uri: str | None = None,
+        chunk_count: int = 0,
+        status: str = "ready",
+    ) -> None:
+        """Upsert a document row after its chunks are safely in the vector store."""
+        if self._store is None:
+            return
+        try:
+            await self._store.upsert_document(
+                document_id,
+                source_type=source_type,
+                source_uri=source_uri,
+                status=status,
+                chunk_count=chunk_count,
+            )
+        except DatabaseError as exc:
+            logger.warning(
+                "Metadata write failed for document %s (vectors retained): %s",
+                document_id,
+                exc,
+            )
+
+    async def forget_document(self, document_id: str) -> None:
+        """Delete a document row after its vectors are gone (best effort)."""
+        if self._store is None:
+            return
+        try:
+            await self._store.delete_document(document_id)
+        except DatabaseError as exc:
+            logger.warning(
+                "Metadata delete failed for document %s (row may be stale): %s",
+                document_id,
+                exc,
+            )
+
+    async def record_job(
+        self,
+        job_id: str,
+        *,
+        function: str,
+        source_type: str | None = None,
+        source_uri: str | None = None,
+        status: str = "queued",
+    ) -> None:
+        """Insert or update a job row; used at enqueue and at job start."""
+        if self._store is None:
+            return
+        try:
+            await self._store.upsert_job(
+                job_id,
+                function=function,
+                source_type=source_type,
+                source_uri=source_uri,
+                status=status,
+            )
+        except DatabaseError as exc:
+            logger.warning("Metadata write failed for job %s: %s", job_id, exc)
+
+    async def record_job_status(
+        self, job_id: str, *, status: str, error: str | None = None
+    ) -> None:
+        """Update a job's status (and optional failure reason); no-op if no row."""
+        if self._store is None:
+            return
+        try:
+            await self._store.set_job_status(job_id, status=status, error=error)
+        except DatabaseError as exc:
+            logger.warning("Metadata status update failed for job %s: %s", job_id, exc)
+
+
 def build_metadata_store(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> MetadataStore:
     """Assemble a :class:`MetadataStore` from a session factory."""
     return MetadataStore(session_factory)
+
+
+def build_metadata_recorder(
+    session_factory: async_sessionmaker[AsyncSession] | None,
+) -> MetadataRecorder:
+    """Build a recorder over ``session_factory``, or a disabled one when it is ``None``."""
+    store = MetadataStore(session_factory) if session_factory is not None else None
+    return MetadataRecorder(store)
+
+
+async def get_metadata_recorder(request: Request) -> MetadataRecorder:
+    """FastAPI dependency returning the lifespan-managed metadata recorder.
+
+    Mirrors :func:`app.clients.get_http_client`: created lazily and cached on
+    ``app.state`` when the lifespan did not run (tests). Always returns a
+    recorder - a *disabled* one when PostgreSQL is not configured - so callers
+    never branch on ``None``.
+    """
+    recorder = getattr(request.app.state, "metadata_recorder", None)
+    if recorder is None:
+        factory = await get_session_factory(request)
+        recorder = build_metadata_recorder(factory)
+        request.app.state.metadata_recorder = recorder
+    return recorder

@@ -33,9 +33,23 @@ class _StubService:
     def settings(self) -> Settings:
         return self._settings
 
-    async def ingest(self, *, text, document_id=None, metadata=None) -> IngestionResult:
+    async def ingest(
+        self,
+        *,
+        text,
+        document_id=None,
+        metadata=None,
+        source_type=None,
+        source_uri=None,
+    ) -> IngestionResult:
         self.ingested.append(
-            {"text": text, "document_id": document_id, "metadata": metadata}
+            {
+                "text": text,
+                "document_id": document_id,
+                "metadata": metadata,
+                "source_type": source_type,
+                "source_uri": source_uri,
+            }
         )
         return IngestionResult(
             document_id=document_id or "generated-id", chunks=1, point_ids=["p0"]

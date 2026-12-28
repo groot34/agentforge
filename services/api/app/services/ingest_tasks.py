@@ -88,7 +88,11 @@ async def ingest_url_source(
     merged = dict(metadata or {})
     merged.setdefault("source_url", url)
     return await service.ingest(
-        text=document.text, document_id=document_id, metadata=merged
+        text=document.text,
+        document_id=document_id,
+        metadata=merged,
+        source_type="url",
+        source_uri=url,
     )
 
 
@@ -205,7 +209,11 @@ async def ingest_github_source(
             # only removed after the new content is written, so a failed embed or
             # store leaves the previously ingested document intact.
             result = await service.replace_document(
-                text=text, document_id=file_id, metadata=merged
+                text=text,
+                document_id=file_id,
+                metadata=merged,
+                source_type="github",
+                source_uri=f"https://github.com/{repo.slug}",
             )
         except (OllamaError, QdrantError) as exc:
             failed.append(FileOutcome(path=candidate.path, reason=str(exc)))
