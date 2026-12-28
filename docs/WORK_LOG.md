@@ -1321,9 +1321,8 @@ tests (20 fake-store unit + 2 live). **Never fabricated:** these are the real ob
 **Problems:** one Ruff finding in the new test file (I001 import order) — fixed; the four pre-existing
 `_StubService` test doubles needed the new optional `source_type`/`source_uri` kwargs added before the
 suite would pass — updated. No behavioural or data-loss issues.
-**Git commit:** **none** — Task 020 is **implemented, tested and documented but NOT committed and NOT
-pushed**; it is present only as uncommitted working-tree changes on top of `050d5ed`, awaiting owner
-review.
+**Git commit:** `a8d6f95` (`feat(db): integrate PostgreSQL metadata with ingestion`) + `076655c`
+(`docs: record Task 020 metadata integration`) — committed and pushed to `origin/main`.
 
 ---
 
@@ -1370,4 +1369,24 @@ passed!** (exit 0).
 Ruff clean. Live-Postgres run: container not reachable this run; baseline from original Task 020 run
 (368 passed, 8 skipped, Postgres 16.14 live) remains valid.
 **Problems:** none.
-**Git commit:** **none** — still uncommitted on top of `050d5ed`, awaiting owner review.
+**Git commit:** part of `a8d6f95` + `076655c` — the corrective fix is included in the Task 020 feature
+commit; committed and pushed to `origin/main`.
+
+## Task 020 — publication state sync
+
+**Date:** 2026-12-28
+**Work completed:** Recorded Task 020 publication state. Updated `NEXT_TASK.md`, `PROJECT_STATE.md`,
+`AGENT_HANDOFF.md`, `TASK_020_REPORT.md` and `WORK_LOG.md` to reflect that Task 020 is committed and
+pushed (`a8d6f95` + `076655c`). Corrected stale "NOT committed / awaiting review" language. Updated the
+§11 git table in `PROJECT_STATE.md` with the Task 019 publication-state commit (`77fc665`) and both
+Task 020 commits. Updated `NEXT_TASK.md` to remove the "awaiting review" block and present Candidate A
+(Qdrant→Postgres backfill + read-only catalogue endpoint) as the recommended next task. Removed the
+remaining "not yet wired" references in `PROJECT_STATE.md` §6 (infrastructure) and §10 (known
+limitations). No implementation changes.
+**Files modified:** `docs/NEXT_TASK.md`, `docs/PROJECT_STATE.md`, `docs/AGENT_HANDOFF.md`,
+`docs/TASK_020_REPORT.md`, `docs/WORK_LOG.md`.
+**Commands executed:** `git status --short`, `git status -sb`, `git rev-list --left-right --count
+origin/main...main`, `git add`, `git commit`, `git push origin main`.
+**Tests and results:** not re-run (documentation-only commit; no code changed).
+**Problems:** none.
+**Git commit:** see below — this entry is from the publication-state commit itself.

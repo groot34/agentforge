@@ -1,17 +1,17 @@
 # Project State — AgentForge
 
 Single source of truth for the current repository state. Update after every task.
-**Last updated:** 2026-12-28 (Task 020 **corrective fix** — resolved blocking defect from pre-commit
-review: ARQ 0.28.0 bypasses the job coroutine when `job_try > max_tries`, so `_recorded_job` could
-never record `failed` after retry exhaustion; the PostgreSQL job row stayed permanently at `running`.
-Fix: in the `except Retry` branch of `_recorded_job`, read `ctx["job_try"]` and compare against
-`_settings.job_max_tries`; if `job_try >= max_tries`, call `recorder.record_job_status(failed,
-"max retries exhausted")` best-effort before re-raising. 6 new deterministic tests added covering the
-exhaustion boundary, off-by-one, catalogue failure during exhaustion and missing-context safe default.
-Two non-blocking limitations documented: abort-cancel leaves row at `running` (known gap — ARQ bypass
-path for abort, not intercepted); `documents.ingestion_job_id` FK is always `NULL` via the recorder
-(deferred). Backend `pytest` **364 passed, 18 skipped** (no test DSN; up from 358 by exactly 6); Ruff
-`All checks passed!`. Task 020 remains **NOT committed and NOT pushed** — awaiting owner review.)
+**Last updated:** 2026-12-28 (Task 020 **published** — `a8d6f95` feature + `076655c` docs committed and
+pushed to `origin/main`. Task 020 wires the Task 019 `MetadataStore` into the runtime as a best-effort,
+non-fatal `MetadataRecorder`: document ingestion, the four `/documents/*` routes, the `/jobs/*` submit
+handlers (`queued`) and the ARQ worker (`running` → `complete`/`failed`). A corrective fix closes the
+ARQ retry-exhaustion defect (row permanently `running` after `job_try > max_tries`) — `_recorded_job`
+now detects the last permitted invocation and records `failed` before re-raising. 6 regression tests
+added. Known limitations: abort-cancel leaves row `running`; `documents.ingestion_job_id` FK always
+`NULL` via the recorder; no Qdrant→Postgres backfill; no catalogue endpoint; no Alembic. Test results:
+**364 passed, 18 skipped** (no DSN, corrective run); **368 passed, 8 skipped** (live Postgres 16.14,
+original Task 020 run — container unavailable during corrective run); Ruff clean. Local `main` is in
+sync with `origin/main` at `076655c`.)
 
 > Legend: **Implemented** = code exists · **Tested** = executed and observed passing ·
 > **Unverified** = code exists but has not produced a real result yet. Never assume a piece of
@@ -289,7 +289,8 @@ Docker Compose (`infra/docker-compose.yml`), all bound to `127.0.0.1`:
 PostgreSQL became the metadata **store** in Task 019: with `DATABASE_URL` set the API creates an engine
 (SQLAlchemy 2.0 + asyncpg), bootstraps the `documents` + `ingestion_jobs` schema additively and exposes an
 optional readiness check. It stays **optional** — without `DATABASE_URL` no engine is created and nothing
-changes. The store is **not yet written to at runtime** (the foundation is not wired into ingestion).
+changes. The store is **now wired into runtime ingestion and job tracking** (Task 020): `MetadataRecorder`
+records document metadata after chunks are stored and job lifecycle transitions (`queued`/`running`/`complete`/`failed`).
 
 Redis is bound to IPv4 `127.0.0.1:6379` only; because Windows resolves `localhost` to `::1` first, the
 default `REDIS_URL` uses `127.0.0.1` (see `docs/DECISIONS.md`, Task 015). The ARQ **worker** is a separate
@@ -914,9 +915,10 @@ Qdrant round-trip.
   document ids make a re-run replace, not duplicate, a document). No multi-step pipelines, no job
   priorities, no scheduled jobs. **Task 019** added an `ingestion_jobs` Postgres table and a
   transactional repository for it, but **nothing writes to it yet** — the durable job history the table
-  enables is not wired into the queue/worker path, so this limitation stands until a following task
-  records jobs. Likewise, document metadata still lives **only** in Qdrant payloads at runtime; the
-  `documents` table and its repository exist but are **not yet written to**.
+  enables is wired into the queue/worker path (Task 020): job lifecycle is recorded in `ingestion_jobs`
+  (`queued`/`running`/`complete`/`failed`) and document metadata in `documents` after chunks land in Qdrant.
+  The catalogue is **eventually consistent** — Postgres rows lag behind Qdrant/Redis under failure (no
+  distributed transaction); a failed row write is logged and never fatal.
 - **The dedupe id is deterministic, not a lock** — re-submitting the *same* source+arguments while its job
   or result still exists is deduplicated (the response says `deduplicated: true`), but once the result
   expires a later identical submission starts a fresh job; dedupe is best-effort, not a mutex.
@@ -1110,9 +1112,12 @@ approved) still occupies disk but was not touched.
 | Task 018 publication sync commit | `554c9f9` (`docs: record Task 018 publication state`) |
 | Task 019 feature commit | `d1b9fca` (`feat(db): add PostgreSQL metadata foundation`) |
 | Task 019 docs commit | `050d5ed` (`docs: record Task 019 metadata foundation`) |
+| Task 019 publication sync commit | `77fc665` (`docs: record Task 019 publication state`) |
+| Task 020 feature commit | `a8d6f95` (`feat(db): integrate PostgreSQL metadata with ingestion`) |
+| Task 020 docs commit | `076655c` (`docs: record Task 020 metadata integration`) |
 | Remote | `origin` → `https://github.com/groot34/agentforge` (public) |
-| Remote HEAD | `050d5ed` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
-| Working tree | **dirty — Task 020 uncommitted** (owner review pending): the Task 020 implementation + tests + docs are present as uncommitted working-tree changes on top of `050d5ed`; nothing has been staged, committed or pushed |
+| Remote HEAD | `076655c` — local `main` is **in sync** with `origin/main` (0 ahead / 0 behind) |
+| Working tree | **clean** — all Task 020 changes committed and pushed |
 
 The Task 008/008A/008D commits, the **Task 009** feature (`3d9ffb7`) + docs (`e271845`) commits, the
 **Task 010** feature (`03ad032`) + docs (`7f44cab`) commits, the **Task 011** feature (`e8da3b0`) + docs
@@ -1148,12 +1153,8 @@ optional `postgres` readiness check, and `services/api/tests/test_metadata.py` +
 committed and pushed** (`d1b9fca` feature + `050d5ed` docs) — 346 passed / 8 skipped with no test DSN,
 354 passed / 0 skipped against the live Postgres DSN, Ruff clean, live Postgres 16.14 verified. At that
 point the metadata store remained a **tested foundation, not yet wired into runtime ingestion** (no
-backfill, no Alembic) — the wiring itself is Task 020. Remote HEAD is `050d5ed`; local `main` is **in
-sync** with `origin/main` and the working tree was **clean** after publication. **Task 020** (PostgreSQL
-metadata integration — the best-effort `MetadataRecorder` in `app/services/metadata.py`; the ingestion
-wiring in `app/services/ingestion.py` + `app/routers/documents.py`; the queue/worker wiring in
-`app/routers/jobs.py`, `app/worker.py` + `app/main.py`; `source_type`/`source_uri` plumbing in
-`app/services/ingest_tasks.py`; and `services/api/tests/test_metadata_integration.py`) is **implemented,
-tested and documented, but NOT committed and NOT pushed** — it is present only as uncommitted working-tree
-changes on top of `050d5ed`, awaiting owner review (358 passed / 18 skipped with no test DSN; 368 passed /
-8 skipped against the live Postgres DSN; Ruff clean).
+backfill, no Alembic) — the wiring itself is Task 020. **Task 020** (PostgreSQL metadata integration —
+the best-effort `MetadataRecorder`; ingestion wiring; queue/worker lifecycle; `source_type`/`source_uri`
+plumbing; ARQ retry-exhaustion fix; and `test_metadata_integration.py` with 28 tests) is **implemented,
+tested, reviewed, committed and pushed** (`a8d6f95` feature + `076655c` docs). Remote HEAD is `076655c`;
+local `main` is **in sync** with `origin/main` and the working tree is **clean**.

@@ -87,10 +87,10 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   for that honest reason. With **Task 019** the suite is **346 passed, 8 skipped** when no test DSN is set
   (the 8 skips are the live-Postgres repository tests, skipped because `AGENTFORGE_TEST_DATABASE_URL` is
   unset), or **354 passed, 0 skipped** when that DSN is set and the `agentforge-postgres` container is up.
-  With **Task 020** (implemented + corrective fix, not yet committed) the suite is **364 passed, 18 skipped**
-  with no test DSN (6 new retry-exhaustion tests; the extra skips reflect Ollama/Qdrant/network not running).
-  Live-Postgres baseline with Task 020: **368 passed, 8 skipped** (original Task 020 run, Postgres 16.14);
-  the corrective run adds 6 more (expected: **374 passed, 8 skipped** when live Postgres is reachable).
+  With **Task 020** (committed and pushed) the suite is **364 passed, 18 skipped** with no test DSN
+  (corrective run; 6 new retry-exhaustion tests). Live-Postgres: **368 passed, 8 skipped** (original
+  Task 020 run, Postgres 16.14 live); corrective-run live Postgres was unreachable (auth failure) —
+  expected **374 passed, 8 skipped** when the container is healthy.
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
   `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
   lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
@@ -173,7 +173,7 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
 - **A PostgreSQL metadata layer exists** and is now **wired into ingestion and jobs** (Task 019 built the
   foundation — **implemented, tested, reviewed, committed and pushed** as `d1b9fca` + `050d5ed`; Task 020
   integrated it and a corrective fix resolved the ARQ retry-exhaustion defect — **implemented, tested,
-  corrected and documented but NOT committed/pushed**, owner review pending):
+  reviewed, committed and pushed** as `a8d6f95` + `076655c`):
   `app/db.py` (optional async engine/session lifecycle —
   `create_db_engine`, `create_session_factory`, `get_db_engine`, `get_session_factory`, `init_models`,
   `ping_database`, `DatabaseError`), `app/models.py` (`Base`, `Document`, `IngestionJob` — **no
@@ -210,24 +210,29 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   search/ask commits are on `main`.** Commits `9311346`, `81f5545`, `5f3e29f`, `dd397c6`, `3d9ffb7`,
   `e271845`, `03ad032`, `7f44cab`, `e8da3b0`, `c9fe25d`, `d35efa7`, `d95b0d0`, `ab5b8b8`, `92cfd74`,
   `d563635`, `13a7709`, `17e985a`, `3036cdf`, `0e11be9`, `898263b`, `603b0f9`, `bd2467b`, `ae9af7c`,
-  `2818088`, `7bf8395`, `3062d4a`, `554c9f9`, `d1b9fca` and `050d5ed` are on
+  `2818088`, `7bf8395`, `3062d4a`, `554c9f9`, `d1b9fca`, `050d5ed`, `77fc665`, `a8d6f95` and `076655c` are on
   `https://github.com/groot34/agentforge` (public);
-  local `main` is **in sync** with `origin/main` (remote HEAD `050d5ed`). **Tasks 017, 018 and 019 are
-  committed and pushed.** **Task 019 is implemented, tested, reviewed, committed and pushed** (`d1b9fca`
-  feature + `050d5ed` docs); the working tree was clean after publication.
-- **Tasks 009–019 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
+  local `main` is **in sync** with `origin/main` (remote HEAD `076655c`). **Tasks 017, 018, 019 and 020
+  are committed and pushed.** **Task 020 is implemented, tested, reviewed, committed and pushed**
+  (`a8d6f95` feature + `076655c` docs); the working tree is clean.
+- **Tasks 009–020 are committed and pushed** (`3d9ffb7`+`e271845`, `03ad032`+`7f44cab`, `e8da3b0`+`c9fe25d`,
   `d35efa7`+`d95b0d0`, `ab5b8b8`+`92cfd74`, `d563635`+`13a7709`, `17e985a`+`3036cdf`, plus the Task 015
   publication-state commit `0e11be9`, the Task 016 feature/docs commits `898263b`+`603b0f9`, the Task 017
   feature/docs commits `bd2467b`+`ae9af7c`, the Task 017 publication-state docs commit `2818088`, the
   Task 018 feature/docs commits `7bf8395`+`3062d4a`, the Task 018 publication-state docs commit
-  `554c9f9`, and the Task 019 feature/docs commits `d1b9fca`+`050d5ed`).
-  **Task 015 is complete, reviewed, verified live and published. Tasks 016, 017, 018 and 019 are committed and pushed.**
+  `554c9f9`, the Task 019 feature/docs commits `d1b9fca`+`050d5ed`, the Task 019 publication-state
+  commit `77fc665`, and the Task 020 feature/docs commits `a8d6f95`+`076655c`).
+  **Task 015 is complete, reviewed, verified live and published. Tasks 016, 017, 018, 019 and 020 are committed and pushed.**
   **Task 018** (relevance floor + deterministic retrieval-quality evaluation) is **implemented, validated
   (335 passed, 0 skipped; Ruff clean), reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs).
   **Task 019** (PostgreSQL metadata layer — audit + foundation) is **implemented, tested, reviewed,
   committed and pushed** (`d1b9fca` feature + `050d5ed` docs)
   (346 passed / 8 skipped with no test DSN; 354 passed / 0 skipped with the live Postgres DSN; Ruff clean;
-  live Postgres 16.14 verified); the store remains a **tested foundation, not yet wired into ingestion**.
+  live Postgres 16.14 verified); the store was wired into runtime ingestion and job tracking in Task 020.
+  **Task 020** (PostgreSQL metadata integration + ARQ retry-exhaustion corrective fix) is **implemented,
+  tested, reviewed, committed and pushed** (`a8d6f95` feature + `076655c` docs)
+  (364 passed / 18 skipped with no test DSN; 368 passed / 8 skipped with live Postgres DSN, original run;
+  Ruff clean).
 - The FastAPI API and the Next.js web app are **not** started by `docker compose`; run them manually.
 
 ## 5. How to run the project
@@ -320,17 +325,11 @@ only for that reason.
 
 ## 8. The currently approved task
 
-**No task is currently approved to execute.** **Task 020** (PostgreSQL metadata integration + corrective
-fix) is **implemented, tested, corrected and documented, but NOT committed and NOT pushed** — it exists
-only as uncommitted working-tree changes on top of `050d5ed` and is **awaiting owner review**. See
-`docs/NEXT_TASK.md` and `docs/TASK_020_REPORT.md`. Backend `pytest` **364 passed, 18 skipped** (no
-test DSN, corrective run) / **368 passed, 8 skipped** (live Postgres DSN, Postgres healthy — original
-Task 020 run); Ruff `All checks passed!`. Do not begin a new task, commit or push until the owner
-approves.
-
-The **blocking defect** identified in the pre-commit review — ARQ 0.28.0 bypasses the job coroutine on
-retry exhaustion (`job_try > max_tries`), leaving the PostgreSQL row at `running` permanently — is now
-**fixed** in `app/worker.py::_recorded_job`. Six new tests cover the exhaustion boundary.
+**No task is currently approved to execute.** **Task 020** (PostgreSQL metadata integration + ARQ
+retry-exhaustion corrective fix) is **implemented, tested, reviewed, committed and pushed** as
+`a8d6f95` (feature) + `076655c` (docs). Local `main` is in sync with `origin/main` at `076655c`; the
+working tree is clean. See `docs/NEXT_TASK.md` and `docs/TASK_020_REPORT.md` for the full scope and
+known limitations. Do not begin a new task until the owner approves.
 
 **Task 019** (PostgreSQL metadata layer — audit + foundation: `app/db.py`, `app/models.py` with
 `documents`/`ingestion_jobs`, the transactional `MetadataStore` in `app/services/metadata.py`, the

@@ -1,8 +1,8 @@
 # Task 020 — PostgreSQL Metadata Integration
 
 **Date:** 2026-12-28
-**Status:** Implemented, tested and documented — **NOT committed and NOT pushed** (uncommitted
-working-tree changes on top of `050d5ed`; awaiting owner review).
+**Status:** Implemented, tested, reviewed and documented — **committed and pushed** (`a8d6f95` feature +
+`076655c` docs on `origin/main`; local `main` in sync).
 
 ---
 
@@ -230,19 +230,18 @@ $env:AGENTFORGE_TEST_DATABASE_URL="postgresql+asyncpg://…@127.0.0.1:15432/agen
 
 ```
 Branch:    main
-HEAD:      77fc665  (docs: record Task 019 publication state)
-Remote:    origin/main == 77fc665  (in sync)
-Task 020:  uncommitted working-tree changes only (original implementation + corrective fix)
+HEAD:      076655c  (docs: record Task 020 metadata integration)
+Remote:    origin/main == 076655c  (in sync)
+Task 020:  committed and pushed
 ```
 
-Task 020 exists **only as working-tree changes** on top of `050d5ed` (the last committed Task 019 doc
-update; `77fc665` is the Task 019 publication-state commit). It has **not been staged, committed or
-pushed**.  The corrective fix (`_recorded_job` exhaustion detection + 6 tests) is part of the same
-uncommitted working tree.
+Task 020 feature commit: `a8d6f95` (`feat(db): integrate PostgreSQL metadata with ingestion`)
+Task 020 docs commit: `076655c` (`docs: record Task 020 metadata integration`)
+
+Both commits are on `origin/main`. Working tree is clean.
 
 ---
 
 ## 9. Confirmation
 
-**Nothing was committed or pushed for Task 020 (original implementation or corrective fix).**
-Awaiting owner review.
+Task 020 is **committed and pushed**. `a8d6f95` + `076655c` are on `origin/main`.
