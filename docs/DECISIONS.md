@@ -648,3 +648,58 @@ reports no `postgres` key, and synchronous ingestion, asynchronous ingestion and
 unchanged. The metadata repository is **not yet wired into any request or worker** — Task 019 delivers
 a tested foundation only; wiring ingestion to write metadata and backfilling existing Qdrant documents
 are the documented next steps.
+
+## 2026-12-28 — The metadata catalogue is a best-effort, eventually-consistent index, wired in via a non-fatal recorder — Task 020
+
+**Context.** Task 019 built a transactional `MetadataStore` but deliberately did not wire it into the
+runtime. Task 020 integrates it into document ingestion and the ARQ job lifecycle. PostgreSQL, Qdrant and
+Redis are three **independent** stores with **no shared transaction**: an ingestion writes chunks to
+Qdrant, a job's live state lives in Redis/ARQ, and the catalogue would live in PostgreSQL. A naive
+integration that made a catalogue write part of the ingestion/job path would either (a) require a
+distributed transaction these stores cannot provide, or (b) introduce a new failure mode where a healthy
+ingestion or job fails because PostgreSQL is down/unconfigured — regressing every existing installation.
+The task explicitly forbids claiming atomicity, requires safe/recoverable behaviour, and requires that
+installations without a database keep working with no new failure.
+
+**Decision.**
+- **Best-effort, non-fatal facade.** A new `MetadataRecorder` (`app/services/metadata.py`) wraps an
+  **optional** `MetadataStore`. It is a **silent no-op when the store is `None`** (i.e. `DATABASE_URL`
+  unset) and **swallows `DatabaseError`** (logging a warning) on every write. It exposes an `enabled`
+  property, `record_document`, `forget_document`, `record_job` and `record_job_status`. A
+  `build_metadata_recorder(session_factory)` factory returns a disabled recorder for `None`, and a
+  `get_metadata_recorder` FastAPI dependency mirrors `get_http_client` (lifespan-managed on `app.state`,
+  lazily built in tests) so callers never branch on `None`.
+- **Write *after* the authoritative store changes; consistency is eventual, never atomic.**
+  `IngestionService.ingest` records the document row *after* its chunks are safely in Qdrant;
+  `delete_document` removes vectors **first**, then deletes the row; the `/jobs/*` submit handlers record
+  a `queued` row for a **new** (non-deduplicated) job; and `app/worker.py::_recorded_job` mirrors
+  `running` → `complete`/`failed` *after* the job body returns.
+- **Explicit, recoverable failure strategy** (documented in `app/services/metadata.py` and
+  `docs/TASK_020_REPORT.md`): Qdrant succeeds + PostgreSQL write fails ⇒ the ingestion/job still succeeds
+  and the row is merely missing/stale (a warning is logged); delete removes vectors then the row (a failed
+  row delete leaves a stale row, logged, and the delete still reports success because the vectors are
+  already gone); a worker crash mid-transition leaves the row at `running` and the ARQ retry re-records
+  it; an unexpected worker exception records `failed` with the exception **class name only** (never a
+  message/traceback/URL) and is **re-raised** so ARQ keeps its own retry/failure policy.
+- **No distributed transaction, no new infrastructure, no backfill.** No two-phase commit, no outbox
+  table, no CDC; no new dependency; the deferred Qdrant→PostgreSQL **backfill** is explicitly out of
+  scope (a separate future task).
+
+**Rationale.** Making the catalogue a *derived, eventually-consistent index over the authoritative
+stores* is the only shape that is both correct and non-regressive on this local-first, single-machine
+setup. Qdrant stays authoritative for retrieval and Redis/ARQ for live job state, so a lost or lagging
+catalogue write degrades a *secondary* feature (durable metadata) rather than breaking ingestion, jobs or
+the API — and an installation without PostgreSQL is byte-for-byte unchanged. Swallowing typed
+`DatabaseError` (rather than broad `except Exception`) keeps the failure surface explicit and logged, and
+re-raising the *unexpected* worker exception preserves ARQ's retry semantics instead of silently
+swallowing them. Writing after the authoritative change means the worst case is a stale/missing catalogue
+row — recoverable by a future backfill or a re-ingest — never a document whose vectors were destroyed by a
+failed catalogue write.
+
+**Residual limitations (recorded, not solved).** Because there is no distributed transaction, a crash
+between the Qdrant write and the catalogue write can leave a document whose row is missing until a
+backfill/re-ingest, and a crash between the vector delete and the row delete can leave a stale
+`documents` row; both are best-effort and logged, not self-healing. There is **no backfill** of documents
+already in Qdrant, and **no read-only document catalogue endpoint** (no consumer exists yet). The worker's
+`running` state can be observed as stale if a worker dies after the `running` write and ARQ does not
+retry; the live job state remains authoritative in Redis. See `docs/TASK_020_REPORT.md`.

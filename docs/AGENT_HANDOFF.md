@@ -87,6 +87,10 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   for that honest reason. With **Task 019** the suite is **346 passed, 8 skipped** when no test DSN is set
   (the 8 skips are the live-Postgres repository tests, skipped because `AGENTFORGE_TEST_DATABASE_URL` is
   unset), or **354 passed, 0 skipped** when that DSN is set and the `agentforge-postgres` container is up.
+  With **Task 020** (implemented + corrective fix, not yet committed) the suite is **364 passed, 18 skipped**
+  with no test DSN (6 new retry-exhaustion tests; the extra skips reflect Ollama/Qdrant/network not running).
+  Live-Postgres baseline with Task 020: **368 passed, 8 skipped** (original Task 020 run, Postgres 16.14);
+  the corrective run adds 6 more (expected: **374 passed, 8 skipped** when live Postgres is reachable).
 - **A Qdrant vector layer exists** and is **verified live** (`app/services/qdrant.py`,
   `app/services/vector_store.py`, `app/routers/vector.py`) with `/vector/*` endpoints, wired into the
   lifespan in `app/main.py`. Qdrant is reached over its REST API using the shared `httpx` client —
@@ -166,22 +170,29 @@ Infrastructure: `infra` (Docker Compose). Docs: `docs`.
   is a separate process** (`python -m arq app.worker.WorkerSettings` in `services/api`) — start it next to
   the API; a queued job does not run without it. `REDIS_URL` must be `redis://127.0.0.1:6379/0` (not
   `localhost`) on Windows.
-- **A PostgreSQL metadata foundation exists** but is **not yet wired into ingestion** (Task 019 —
-  **implemented, tested, reviewed, committed and pushed** as `d1b9fca` + `050d5ed`): `app/db.py`
-  (optional async engine/session lifecycle —
+- **A PostgreSQL metadata layer exists** and is now **wired into ingestion and jobs** (Task 019 built the
+  foundation — **implemented, tested, reviewed, committed and pushed** as `d1b9fca` + `050d5ed`; Task 020
+  integrated it and a corrective fix resolved the ARQ retry-exhaustion defect — **implemented, tested,
+  corrected and documented but NOT committed/pushed**, owner review pending):
+  `app/db.py` (optional async engine/session lifecycle —
   `create_db_engine`, `create_session_factory`, `get_db_engine`, `get_session_factory`, `init_models`,
   `ping_database`, `DatabaseError`), `app/models.py` (`Base`, `Document`, `IngestionJob` — **no
   embeddings**; Qdrant remains the vector store), `app/services/metadata.py` (the transactional
-  `MetadataStore` repository) and the create/bootstrap/dispose wiring in `app/main.py`. Postgres is
-  **optional/opt-in**: with `DATABASE_URL` unset there is no engine, `GET /health/ready` reports no
-  `postgres` key (so its shape is unchanged), and behaviour is identical to before. When `DATABASE_URL`
-  is set **and** reachable at startup, the schema (`documents`, `ingestion_jobs`) is created additively and
-  idempotently (`Base.metadata.create_all` — never destructive) and `/health/ready` adds a `postgres`
-  check. Added dependencies: **`sqlalchemy[asyncio]`** and **`asyncpg`** (see `docs/DECISIONS.md`).
-  `app/services/metadata.py` is **not called by any ingestion path yet**; wiring it in (+ an optional
-  Qdrant backfill) is the proposed Task 020.
+  `MetadataStore` **plus** the best-effort `MetadataRecorder` added in Task 020) and the
+  create/bootstrap/dispose wiring in `app/main.py`. Postgres is **optional/opt-in**: with `DATABASE_URL`
+  unset there is no engine, `GET /health/ready` reports no `postgres` key (so its shape is unchanged), and
+  behaviour is identical to before. When `DATABASE_URL` is set **and** reachable at startup, the schema
+  (`documents`, `ingestion_jobs`) is created additively and idempotently (`Base.metadata.create_all` —
+  never destructive) and `/health/ready` adds a `postgres` check. Added dependencies:
+  **`sqlalchemy[asyncio]`** and **`asyncpg`** (see `docs/DECISIONS.md`). **Task 020** records document
+  metadata after ingestion (`IngestionService`, the four `/documents/*` routes) and job metadata at the
+  queue + worker (`/jobs/*` → `queued`; worker → `running` → `complete`/`failed`) through a best-effort,
+  non-fatal `MetadataRecorder` that is a no-op when Postgres is unconfigured — cross-store consistency is
+  **eventual** (no distributed transaction), never atomic. There is still **no Qdrant→Postgres backfill**
+  and no read-only document catalogue endpoint (deferred).
 - **A frontend ingestion UI and a Search / Ask surface exist** (Task 016 — committed and pushed as
-  `898263b` + `603b0f9`; Task 017 — implemented, checked and **verified live**, but **not** committed):
+  `898263b` + `603b0f9`; Task 017 — implemented, checked and **verified live**, **committed and pushed**
+  as `bd2467b` feature + `ae9af7c` docs, with the publication-state docs commit `2818088`):
   `apps/web/lib/api.ts` is the single typed backend client (base URL from `NEXT_PUBLIC_API_URL`, error
   normalisation, timeouts, `AbortSignal`); `apps/web/components/ingest-form.tsx`
   offers four sources (paste text / file upload → synchronous endpoints; URL / GitHub → async job endpoints);
@@ -309,59 +320,34 @@ only for that reason.
 
 ## 8. The currently approved task
 
-**No task is currently approved to execute.** **Task 019** (PostgreSQL metadata layer — audit +
-foundation: `app/db.py`, `app/models.py` with `documents`/`ingestion_jobs`, the transactional
-`MetadataStore` in `app/services/metadata.py`, the lifespan wiring, an optional `postgres` readiness check,
-`services/api/tests/test_metadata.py` + readiness tests, and the `sqlalchemy[asyncio]`+`asyncpg`
-dependencies) is **implemented, tested, reviewed, committed and pushed** (`d1b9fca` feature + `050d5ed`
-docs) (backend `pytest` **346 passed, 8 skipped** with no test DSN /
-**354 passed, 0 skipped** with the live Postgres DSN; Ruff `All checks passed!`; live Postgres 16.14
-verified); the metadata store remains a **tested foundation, not yet wired into ingestion** with **no
-backfill** — both are the proposed Task 020 (see `docs/NEXT_TASK.md`). **Task 018** (RAG retrieval quality
-audit: a deterministic
-evaluation `services/api/tests/test_retrieval_quality.py`, a configurable relevance floor
-`Settings.rag_min_score` default `0.3` applied by `RetrievalService._apply_relevance_floor`, three
-regression tests in `services/api/tests/test_retrieval.py`, and a `README`/`DECISIONS`/docs update) is
-**implemented, validated** (backend `pytest` **335 passed, 0 skipped** live; Ruff `All checks passed!`),
-reviewed and **committed and pushed** (`7bf8395` feature + `3062d4a` docs; remote HEAD `050d5ed`). **Task 017** (Search / Ask UI: the
-`ask()` call in the typed
-client `apps/web/lib/api.ts`, the surface `apps/web/components/ask-form.tsx` and the composition in
-`apps/web/app/page.tsx`) is **implemented, checked** (`npm run lint` + `npx tsc --noEmit` clean, `npm run
-build` succeeded) **and verified live** — the **real** `ask()` (compiled with `tsc`, run under Node) was
-driven against a live backend on `127.0.0.1:8001` (API + Redis + Qdrant + Ollama): a no-context question
-returned empty `sources` + the fixed insufficient message, a relevant question returned the grounded answer
-with one citation, a whitespace-only question returned `422`, and an unreachable base URL returned
-`ApiError status 0`; the test document was removed (collection back to 0 points) and `sentinel` on `:8000`
-was untouched. Task 017 is **committed and pushed** (`bd2467b` feature + `ae9af7c` docs, plus the
-publication-state docs commit `2818088`). **Task 016** (frontend ingestion +
-job-status UI: the typed client `apps/web/lib/api.ts`, the polling hook `apps/web/lib/use-job-poll.ts`, the
-ingestion form `apps/web/components/ingest-form.tsx` and the job-status panel
-`apps/web/components/job-status.tsx`, composed into `apps/web/app/page.tsx`) is **implemented, checked and
-verified live** (a final reliability review ran the real `api.ts` functions against a live backend on
-`127.0.0.1:8001` — text ingest, file upload, a URL job and a GitHub job all reached a terminal state;
-`404`/`422` parsed correctly; **no frontend defect found**) and is now **committed and pushed**
-(`898263b` + `603b0f9`). Task 015 (asynchronous ingestion via an
-ARQ/Redis job queue: the worker
-`app/worker.py`, the shared `app/services/ingest_tasks.py` composition, the queue wrapper
-`app/services/queue.py`, the `/jobs/*` API `app/routers/jobs.py`, the Redis/ARQ pool in `app/clients.py`, the
-Redis readiness check and the `arq`+`redis` dependency, plus the Windows `localhost`→`127.0.0.1` Redis
-default fix, plus its post-implementation reliability review) is **complete, reviewed and verified live
-(323 passed, 0 skipped + a real end-to-end job)** and **published** (`17e985a` feature + `3036cdf` docs).
-Task 014 (Qdrant readiness
-integration) is likewise complete, verified live (289 passed, 0 skipped) and **published**
-(`d563635` + `13a7709`). Task 013
-(GitHub repository ingestion source, plus its reliability/security and versioning reviews) is complete,
-verified live (282 passed, 0 skipped) and **published** (`ab5b8b8` + `92cfd74`). Tasks 012 (URL ingress with
-an SSRF guard, incl. the connection-pinning fix — `d35efa7` + `d95b0d0`), 011 (file-upload ingestion, incl.
-the size-limit hardening — `e8da3b0` + `c9fe25d`), 010 (Retrieval-Augmented Generation — `03ad032` +
-`7f44cab`) and 009 (text chunking & document ingestion — `3d9ffb7` + `e271845`) are complete, verified live
-and **pushed**. See `docs/NEXT_TASK.md` for the next proposed task (Task 020: wire the Postgres metadata
-store into ingestion + optional Qdrant backfill), which is **proposed and awaiting owner approval**. Task
-018 is implemented, validated, reviewed and **published**
-(`7bf8395` + `3062d4a`). Task 019 is implemented, tested, reviewed, committed and **published**
-(`d1b9fca` + `050d5ed`). Do not begin a new task,
-commit, or push until the owner
+**No task is currently approved to execute.** **Task 020** (PostgreSQL metadata integration + corrective
+fix) is **implemented, tested, corrected and documented, but NOT committed and NOT pushed** — it exists
+only as uncommitted working-tree changes on top of `050d5ed` and is **awaiting owner review**. See
+`docs/NEXT_TASK.md` and `docs/TASK_020_REPORT.md`. Backend `pytest` **364 passed, 18 skipped** (no
+test DSN, corrective run) / **368 passed, 8 skipped** (live Postgres DSN, Postgres healthy — original
+Task 020 run); Ruff `All checks passed!`. Do not begin a new task, commit or push until the owner
 approves.
+
+The **blocking defect** identified in the pre-commit review — ARQ 0.28.0 bypasses the job coroutine on
+retry exhaustion (`job_try > max_tries`), leaving the PostgreSQL row at `running` permanently — is now
+**fixed** in `app/worker.py::_recorded_job`. Six new tests cover the exhaustion boundary.
+
+**Task 019** (PostgreSQL metadata layer — audit + foundation: `app/db.py`, `app/models.py` with
+`documents`/`ingestion_jobs`, the transactional `MetadataStore` in `app/services/metadata.py`, the
+lifespan wiring, an optional `postgres` readiness check, `services/api/tests/test_metadata.py` +
+readiness tests, and the `sqlalchemy[asyncio]`+`asyncpg` dependencies) is **implemented, tested, reviewed,
+committed and pushed** (`d1b9fca` feature + `050d5ed` docs); live Postgres 16.14 verified. **Task 018**
+(RAG retrieval quality audit: a deterministic evaluation `services/api/tests/test_retrieval_quality.py`,
+a configurable relevance floor `Settings.rag_min_score` default `0.3` applied by
+`RetrievalService._apply_relevance_floor`) is **implemented, validated, reviewed, committed and pushed**
+(`7bf8395` feature + `3062d4a` docs). **Task 017** (Search / Ask UI: `ask()` in
+`apps/web/lib/api.ts`, `apps/web/components/ask-form.tsx`, composed into `apps/web/app/page.tsx`) is
+**implemented, checked** (`npm run lint` + `npx tsc --noEmit` clean, `npm run build` succeeded),
+**verified live**, and **committed and pushed** (`bd2467b` feature + `ae9af7c` docs, plus the
+publication-state docs commit `2818088`). **Task 016** (frontend ingestion + job-status UI) is
+**implemented, checked, verified live and committed and pushed** (`898263b` + `603b0f9`).
+Tasks 009–015 are complete, verified live and **published**. Tasks 016–019 are **committed and pushed**;
+remote HEAD is `050d5ed`.
 
 ## 9. How to update documentation after you finish
 

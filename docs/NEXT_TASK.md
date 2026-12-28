@@ -1,28 +1,38 @@
-# Next Task — Task 020: proposed (awaiting owner approval)
+# Next Task — Task 020 done (awaiting review); Task 021 not yet approved
 
-**Status:** No task is approved to execute right now. **Task 019 is implemented, tested, reviewed,
-committed and pushed** (`d1b9fca` feature + `050d5ed` docs). The candidate below is a **proposal only**
-and requires explicit owner approval before any work begins.
+**Status:** No task is approved to execute right now. **Task 020 is implemented, tested, corrected and
+documented, but NOT committed and NOT pushed** — it exists only as uncommitted working-tree changes on
+top of `050d5ed` and is **awaiting owner review**. Do not begin Task 021, commit or push until the owner
+approves.
+
+**Task 020** (PostgreSQL metadata integration + corrective fix) wires the Task 019 `MetadataStore` into
+the runtime as a **best-effort, non-fatal `MetadataRecorder`** over an *optional* store: document
+ingestion (`app/services/ingestion.py`), the four `/documents/*` routes (`app/routers/documents.py`),
+the `/jobs/*` submit handlers (`app/routers/jobs.py`, `queued`) and the ARQ worker (`app/worker.py`,
+`running` → `complete`/`failed`), with `source_type`/`source_uri` plumbed through
+`app/services/ingest_tasks.py`. The recorder is a silent **no-op when `DATABASE_URL` is unset**, so
+every existing installation behaves exactly as before; PostgreSQL, Qdrant and Redis share no distributed
+transaction, so the catalogue is documented as **eventually consistent** (never atomic). **No new
+dependency, no Alembic, no Qdrant→Postgres backfill, and no endpoint-contract change.** A minimal
+read-only document catalogue endpoint was **considered and deliberately not added** (no consumer yet).
+
+A **blocking defect** found in the pre-commit review — ARQ 0.28.0 bypasses the coroutine when
+`job_try > max_tries`, leaving the PostgreSQL job row permanently at `running` after retry exhaustion
+— was **corrected**: `_recorded_job` now detects the last permitted coroutine invocation
+(`ctx["job_try"] >= max_tries`) and records `failed` before re-raising `Retry`. Six new deterministic
+tests cover the exhaustion boundary and off-by-one behaviour. Two non-blocking limitations are
+documented (abort-cancel bypass, `ingestion_job_id` FK always NULL) but not addressed in scope.
+
+Backend `pytest` **364 passed, 18 skipped** (no test DSN; corrective run); Ruff clean.
+Live-Postgres baseline: **368 passed, 8 skipped** (original Task 020 run, Postgres 16.14 live).
+See `docs/TASK_020_REPORT.md`.
 
 **Task 019** (PostgreSQL metadata layer — audit + foundation) is **implemented, tested, reviewed,
-committed and pushed** (`d1b9fca` feature + `050d5ed` docs; local `main` in sync with `origin/main`). It
-added the first PostgreSQL client: `app/db.py` (async engine/session
-lifecycle, `init_models`, `ping_database`, `DatabaseError`), `app/models.py` (`documents`,
-`ingestion_jobs`), `app/services/metadata.py` (a transactional `MetadataStore`), config
-(`db_connect_timeout_seconds`, optional `database_url`), lifespan wiring in `app/main.py`, an **optional**
-Postgres check in `/health/ready`, and tests (`services/api/tests/test_metadata.py`,
-`services/api/tests/test_health.py`). Two dependencies were added — `sqlalchemy[asyncio]` (2.1.10) and
-`asyncpg` (0.32.0) — justified in `docs/DECISIONS.md`. Backend `pytest` **346 passed, 8 skipped** without
-a test DSN and **354 passed, 0 skipped** with the live Postgres DSN
-(`AGENTFORGE_TEST_DATABASE_URL`); Ruff clean. Live Postgres **16.14** connectivity, schema creation,
-CRUD and transaction/rollback were verified against the running container. **The metadata store is
-deliberately not wired into any request or worker yet.** See `docs/TASK_019_REPORT.md`.
+committed and pushed** (`d1b9fca` feature + `050d5ed` docs; local `main` in sync with `origin/main`).
 
 **Task 018** (RAG retrieval quality audit) is **implemented, validated (335 passed, 0 skipped + Ruff
 clean), reviewed, committed and pushed** (`7bf8395` feature + `3062d4a` docs; publication-state commit
-`554c9f9`). It added a configurable relevance floor (`Settings.rag_min_score`, default `0.3`; `0.0`
-disables) applied by `RetrievalService._apply_relevance_floor` and a deterministic evaluation
-(`services/api/tests/test_retrieval_quality.py`).
+`554c9f9`).
 
 **Tasks 014–018** (Qdrant readiness, async ingestion, frontend ingestion, Search/Ask UI, RAG quality)
 are all complete, verified live and **published**.
@@ -31,31 +41,25 @@ are all complete, verified live and **published**.
 
 ## Recall — what the owner must decide
 
-1. **Task 019 is published** — implemented, tested, reviewed, committed and pushed (`d1b9fca` feature +
-   `050d5ed` docs); local `main` is in sync with `origin/main` and the working tree was clean after
-   publication. No further action is needed on it.
-2. **Approve the next task.** Local `main` is at `050d5ed`. Pick the candidate below (or a different
-   task).
+1. **Review Task 020** — implemented, tested and documented; **uncommitted** on top of `050d5ed`.
+   Approve a commit/push, request changes, or leave it uncommitted.
+2. **Approve the next task.** Local `main` is at `050d5ed` (Task 020 not yet committed). After Task 020
+   lands, the natural follow-ups are below.
 
 ---
 
-## Candidate A — (recommended) Wire the metadata layer into ingestion + backfill
+## Candidate A — (recommended) Qdrant→PostgreSQL backfill + read-only document catalogue
 
-**Objective:** make PostgreSQL the durable source of truth for document metadata and the ingestion
-lifecycle, building on the Task 019 foundation.
+**Objective:** close the two parts of Task 019/020 that were deliberately deferred.
 
-- Record documents as they are ingested (both the synchronous `/documents/*` routes/`IngestionService`
-  and the ARQ worker) via the existing `MetadataStore`, and record ingestion jobs
-  (`upsert_job` / `set_job_status`) from the queue/worker path so job history survives a Redis flush.
-- Add a **backfill** for documents that exist only in Qdrant (enumerate the `document_id` payloads and
-  create the missing `documents` rows) — additive, never destructive.
-- Add list/read metadata endpoints (a small sources/documents catalogue) and, optionally, a small
-  frontend view.
+- Add an **additive, idempotent backfill** for documents that exist only in Qdrant (scroll the
+  `document_id` payloads and `upsert_document` the missing rows). Never destructive.
+- Add a **minimal, typed, paginated read-only** document catalogue endpoint backed by the existing
+  `MetadataStore.list_documents`/`count_documents` — only once a consumer (e.g. a small frontend view)
+  justifies it.
 - Adopt **Alembic** if/when the schema must change on a populated database.
 - Backend-only otherwise; must keep ingestion, retrieval and the existing API working with Postgres
   **absent** (the store stays optional).
-- **Why next:** it is the point of the foundation — Postgres is currently written to by nothing, and the
-  job-history gap (`PROJECT_STATE.md` §8) remains.
 
 ## Candidate B — Hybrid / keyword retrieval + reranking
 
@@ -87,10 +91,10 @@ Lower value than A–C.
 
 ## Dependencies & blockers
 
-- **Blocked on:** owner approval of the next task (Task 019 is implemented, tested, reviewed, committed
-  and pushed — nothing is pending on it).
+- **Blocked on:** owner review of Task 020 (implemented, tested, documented — but **uncommitted**) and
+  owner approval of the next task.
 - A live check needs the running stack (API + Qdrant + Ollama, plus a worker + Redis for job paths); the
   metadata live tests additionally need a Postgres DSN (`AGENTFORGE_TEST_DATABASE_URL`). The build/type
   checks need no services.
-- Candidate A's Task 019 dependency is **satisfied** (the foundation is committed and pushed); it would
-  additionally need an approved `alembic` dependency if the schema changes on a populated database.
+- Candidate A would additionally need an approved `alembic` dependency **only if** the schema must change
+  on a populated database (the backfill/catalogue themselves need no new dependency).

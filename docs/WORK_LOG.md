@@ -1260,4 +1260,114 @@ proposed Task 020.
 
 ---
 
+## Task 020 — PostgreSQL metadata integration
+
+**Date:** 2026-12-28
+**Work completed:** Wired the Task 019 PostgreSQL `MetadataStore` into the runtime as a **best-effort,
+non-fatal** `MetadataRecorder` over an *optional* store, so document and job metadata are persisted when a
+database is configured while every existing installation keeps working unchanged when it is not. **No new
+dependency, no Alembic migration, no schema change, no endpoint-contract change.**
+
+*Design.* A thin `MetadataRecorder` (`app/services/metadata.py`) wraps an optional `MetadataStore`: it is a
+silent **no-op when the store is `None`** (i.e. `DATABASE_URL` unset) and **swallows `DatabaseError`**
+(logging a warning) so a missing or unreachable database can never fail an ingestion, a background job or a
+request. PostgreSQL, Qdrant and Redis share **no distributed transaction**, so the catalogue is written
+*after* the authoritative store has changed and is documented as **eventually consistent** — never claimed
+atomic. Failure strategy: Qdrant succeeds + Postgres write fails ⇒ ingestion still succeeds and the row is
+merely missing/stale (logged); delete removes vectors first, then the row (a failed row delete leaves a
+stale row, logged, and the delete still reports success); a worker that dies mid-transition leaves the row
+at `running` (the ARQ retry re-records it). No distributed transaction and no new infrastructure service
+were introduced.
+
+*Implementation.* `app/services/ingestion.py`: `IngestionService` gains an optional `metadata_recorder`
+(default a disabled recorder) and records a document row after chunks are stored (and deletes the row after
+vectors are gone; `replace_document` forwards `source_type`/`source_uri`). `app/routers/documents.py`: the
+four `/documents/*` routes build the recorder from the request and tag each ingest (`text`/`upload`/`url`/
+`github`) with `source_type`/`source_uri`. `app/routers/jobs.py`: the two `/jobs/*` submit handlers record a
+`queued` row for a **new** (non-deduplicated) job via a `get_metadata_recorder` dependency. `app/worker.py`:
+a new `_recorded_job` helper runs each job body and mirrors `running` → `complete`/`failed` (an `arq.Retry`
+leaves the row at `running`; an unexpected exception records `failed` with the **class name only** and
+re-raises so ARQ keeps its own retry/failure policy); `_startup` builds the engine/session-factory/recorder
+and `_shutdown` disposes the engine. `app/main.py`: the recorder is lifespan-managed on `app.state`.
+`app/services/ingest_tasks.py`: the URL and GitHub compositions pass `source_type`/`source_uri`.
+**Goal D (catalogue API):** a minimal read-only document catalogue endpoint was **considered and
+deliberately not added** — there is no frontend or backend consumer (`apps/web/lib/api.ts` calls only
+ingest/upload/jobs/ask), and adding an unused endpoint would be speculative; the `MetadataStore`
+`list_documents`/`count_documents` methods already exist for when a consumer appears.
+
+**Files added:** `services/api/tests/test_metadata_integration.py`, `docs/TASK_020_REPORT.md`.
+**Files modified:** `services/api/app/services/metadata.py`, `services/api/app/services/ingestion.py`,
+`services/api/app/services/ingest_tasks.py`, `services/api/app/routers/documents.py`,
+`services/api/app/routers/jobs.py`, `services/api/app/worker.py`, `services/api/app/main.py`,
+`services/api/tests/test_documents_api.py`, `services/api/tests/test_worker.py`,
+`services/api/tests/test_documents_url_api.py`, `services/api/tests/test_documents_github_api.py`,
+`docs/PROJECT_STATE.md`, `docs/WORK_LOG.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`,
+`docs/DECISIONS.md`.
+
+**Commands executed:** `.\.venv\Scripts\python.exe -m pytest -q -rs` (no test DSN);
+`$env:AGENTFORGE_TEST_DATABASE_URL=...; .\.venv\Scripts\python.exe -m pytest -q -rs` (live Postgres DSN,
+live stack up); `.\.venv\Scripts\python.exe -m ruff check app tests`;
+`docker exec agentforge-postgres psql -U agentforge -d agentforge -c "…"` (leftover-row check); an
+`Invoke-RestMethod` Qdrant points-count check; `git status --short`, `git diff --stat`, `git diff`.
+**Tests and results:** with **no** test DSN — **358 passed, 18 skipped** in 45.00 s (the 10 live-Postgres
+skips — 8 from `test_metadata.py` and 2 from `test_metadata_integration.py` — skipped for the real reason
+that `AGENTFORGE_TEST_DATABASE_URL` is unset; the remaining 8 skips are Ollama/Qdrant/network not
+available); with the **live** DSN (`postgresql+asyncpg://agentforge:…@127.0.0.1:15432/agentforge`) —
+**368 passed, 8 skipped** in 43.97 s (the 8 remaining skips are Ollama/Qdrant/network, unchanged —
+the 10 live-Postgres tests now pass);
+`ruff check app tests` — **All checks passed!** (exit 0). New suite `test_metadata_integration.py` = 22
+tests (20 fake-store unit + 2 live). **Never fabricated:** these are the real observed results run on
+2026-12-28.
+**Problems:** one Ruff finding in the new test file (I001 import order) — fixed; the four pre-existing
+`_StubService` test doubles needed the new optional `source_type`/`source_uri` kwargs added before the
+suite would pass — updated. No behavioural or data-loss issues.
+**Git commit:** **none** — Task 020 is **implemented, tested and documented but NOT committed and NOT
+pushed**; it is present only as uncommitted working-tree changes on top of `050d5ed`, awaiting owner
+review.
+
+---
+
 *For live status see `docs/PROJECT_STATE.md`; for the next task see `docs/NEXT_TASK.md`.*
+
+## Task 020 (corrective) — ARQ retry-exhaustion fix
+
+**Date:** 2026-12-28
+**Work completed:** Corrected the blocking defect identified in the Task 020 pre-commit review: when
+ARQ 0.28.0 exhausts a job's retry budget it short-circuits the coroutine (`job_try > max_tries`), so
+`_recorded_job` could never write the terminal `failed` state and the PostgreSQL job row stayed
+permanently at `running`. Fixed by reading `ctx["job_try"]` (ARQ's INCR'd attempt counter, injected
+into ctx before the coroutine runs; starts at 1) in the `except Retry` branch of `_recorded_job` and
+comparing against `_settings.job_max_tries`; when `job_try >= max_tries` (the last permitted coroutine
+invocation), `recorder.record_job_status(job_id, status="failed", error="max retries exhausted")` is
+called (best-effort, never raised) before `Retry` is re-raised. When retries remain the row stays at
+`running` exactly as before.
+
+ARQ 0.28.0 attempt-count semantics verified from installed source (`arq.worker.Worker.run_job`):
+`job_try` is set by `INCR` (starts at 0, becomes 1 on first run); the bypass condition is strict
+`job_try > max_tries`; so the last coroutine invocation is exactly `job_try == max_tries`.
+
+Also documented two non-blocking limitations identified in the same review:
+- Abort-cancel (`job_id in aborting_tasks` + `CancelledError`): ARQ calls `finish_failed_job` directly;
+  row stays at `running` permanently — a known gap, not intercepted (non-abort cancel is re-queued by
+  ARQ so `running` is correct in that case).
+- `documents.ingestion_job_id` FK: `MetadataRecorder.record_document` does not pass `ingestion_job_id`;
+  the column is always `NULL` in rows written by the recorder — documented limitation, deferred.
+
+**Files modified:**
+`services/api/app/worker.py` (fix in `_recorded_job`; updated module docstring),
+`services/api/tests/test_metadata_integration.py` (6 new tests),
+`docs/TASK_020_REPORT.md` (corrected consistency table, new §2d, updated test counts + known limitations),
+`docs/WORK_LOG.md` (this entry), `docs/PROJECT_STATE.md`, `docs/NEXT_TASK.md`, `docs/AGENT_HANDOFF.md`.
+**Commands executed:**
+`.\.venv\Scripts\python.exe -m pytest tests/test_worker.py tests/test_metadata_integration.py -v`
+(40 passed, 2 skipped — 6 new tests all green);
+`.\.venv\Scripts\python.exe -m pytest -q -rs` (no test DSN) → **364 passed, 18 skipped** in 43.75 s;
+`$env:AGENTFORGE_TEST_DATABASE_URL=...; .\.venv\Scripts\python.exe -m pytest -q -rs` (live Postgres
+unreachable — password auth failure) → **364 passed, 18 skipped** (all live-Postgres tests skipped
+honestly; not a test defect); `.\.venv\Scripts\python.exe -m ruff check app tests` → **All checks
+passed!** (exit 0).
+**Tests and results:** 364 passed, 18 skipped (no DSN) — up from 358 by exactly 6 (the new tests).
+Ruff clean. Live-Postgres run: container not reachable this run; baseline from original Task 020 run
+(368 passed, 8 skipped, Postgres 16.14 live) remains valid.
+**Problems:** none.
+**Git commit:** **none** — still uncommitted on top of `050d5ed`, awaiting owner review.
